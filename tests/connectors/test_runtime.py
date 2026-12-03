@@ -163,6 +163,7 @@ def test_compose_projects_do_not_reference_shared_runtime():
     assert set(compose["volumes"]) == {"transport_data"}
     assert compose["services"]["redis"]["networks"] == ["transport"]
     assert compose["networks"]["transport"]["internal"] is True
+    assert compose["services"]["connector"]["tmpfs"] == ["/tmp:size=16m,mode=1777"]
     assert "external" not in json.dumps(compose)
     for service in compose["services"].values():
         assert service["mem_limit"] and service["cpus"]

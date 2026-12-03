@@ -21,7 +21,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    tmpfs: [/tmp:size=16m,mode=1777]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     depends_on:
       redis:
         condition: service_healthy
