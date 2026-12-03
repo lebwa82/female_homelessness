@@ -113,7 +113,15 @@ class Chatwoot:
         conversation = await self.api("GET", f"/conversations/{conversation_id}")
         if conversation.get("inbox_id") != self.settings.inbox_id:
             return None
-        source = (conversation.get("contact_inbox") or {}).get("source_id", "")
+        contact_inbox = conversation.get("contact_inbox")
+        if contact_inbox is None:
+            # Chatwoot 4.19 puts the contact inbox in the latest non-activity message.
+            latest = conversation.get("last_non_activity_message") or {}
+            if (latest.get("inbox_id") != self.settings.inbox_id
+                    or latest.get("conversation_id") != conversation_id):
+                return None
+            contact_inbox = (latest.get("conversation") or {}).get("contact_inbox")
+        source = (contact_inbox or {}).get("source_id", "")
         prefix = self.settings.scope + ":"
         if not isinstance(source, str) or not source.startswith(prefix):
             return None

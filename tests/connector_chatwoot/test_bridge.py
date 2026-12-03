@@ -63,15 +63,34 @@ async def test_bridge_never_sends_private_or_incoming_messages(bridge, private, 
     assert await bridge.outgoing({"conversation_id": 7, "message_id": 11}) is None
 
 
-async def test_bridge_does_not_trust_callback_content_or_recipient(bridge):
+@pytest.mark.parametrize("conversation_source", [
+    {"contact_inbox": {"source_id": "vk:3:42"}},
+    {"last_non_activity_message": {
+        "inbox_id": 2, "conversation_id": 7,
+        "conversation": {"contact_inbox": {"source_id": "vk:3:42"}},
+    }},
+])
+async def test_bridge_does_not_trust_callback_content_or_recipient(bridge, conversation_source):
     bridge.http.json.side_effect = [
-        {"inbox_id": 2, "contact_inbox": {"source_id": "vk:3:42"}},
+        {"inbox_id": 2, **conversation_source},
         {"payload": [{"id": 11, "private": False, "message_type": 1, "content": "canonical"}]},
     ]
     peer, message = await bridge.outgoing({"conversation_id": 7, "message_id": 11,
                                            "peer": "999", "content": "forged"})
     assert peer == "42" and message["content"] == "canonical"
     assert bridge.http.json.call_args.args[1].endswith("/messages?before=12")
+
+
+@pytest.mark.parametrize("inbox_id,conversation_id,source", [
+    (9, 7, "vk:3:42"), (2, 8, "vk:3:42"), (2, 7, "vk:9:42"),
+])
+async def test_bridge_rejects_mismatched_message_recipient(bridge, inbox_id, conversation_id, source):
+    bridge.http.json.return_value = {"inbox_id": 2, "last_non_activity_message": {
+        "inbox_id": inbox_id, "conversation_id": conversation_id,
+        "conversation": {"contact_inbox": {"source_id": source}},
+    }}
+    assert await bridge.outgoing({"conversation_id": 7, "message_id": 11}) is None
+    assert bridge.http.json.await_count == 1
 
 
 @pytest.mark.parametrize("inbox", [
