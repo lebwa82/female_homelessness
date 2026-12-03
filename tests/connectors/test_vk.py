@@ -55,6 +55,24 @@ async def test_vk_send_uses_stable_random_id_and_keeps_all_choices(settings_fact
     assert first["peer_id"] == "42"
 
 
+async def test_vk_callback_signature_binds_action_and_recipient(settings_factory, http):
+    adapter = VK(settings_factory(), http)
+    message = {"content": "Тест", "content_attributes": {"items": [
+        {"title": "Подтвердить", "value": "certificate:confirm"},
+    ]}}
+    http.json.return_value = {"response": 91}
+    await adapter.send("42", adapter.parts(message)[0], key="reply")
+    keyboard = json.loads(http.json.call_args.kwargs["data"]["keyboard"])
+    click = json.loads(keyboard["buttons"][0][0]["action"]["payload"])
+    event = adapter.incoming(payload(text="Подтвердить", payload=json.dumps(click)))[0]
+    assert event["callback_data"] == "certificate:confirm"
+    assert event["text"] == "Нажата кнопка: «Подтвердить»."
+    changed = click | {"action": "other"}
+    for event in (payload(peer_id=43, from_id=43, payload=json.dumps(click)),
+                  payload(payload=json.dumps(changed)), payload(payload='{"action":"certificate:confirm"}')):
+        assert "callback_data" not in adapter.incoming(event)[0]
+
+
 async def test_vk_pdf_upload_then_send(settings_factory, http):
     adapter = VK(settings_factory(), http)
     http.json.side_effect = [

@@ -19,6 +19,7 @@ from app.chatwoot.contracts import (
     IncomingChatwootMessage,
     MessageDeliveryChanged,
     StaffMessage,
+    is_vk_message_source,
     parse_staff_message,
     validated_button_snapshot,
 )
@@ -64,6 +65,13 @@ _WORKFLOW_ATTRS = (
     "workflow_navigation",
     "scenario",
 )
+
+
+def _chat_channel(conversation: dict) -> str:
+    latest = conversation.get("last_non_activity_message") or {}
+    contact_inbox = conversation.get("contact_inbox") or (latest.get("conversation") or {}).get("contact_inbox") or {}
+    source = contact_inbox.get("source_id")
+    return "ВКонтакте" if isinstance(source, str) and source.startswith("vk:") else "Telegram"
 
 
 class ChatwootConversationApi(Protocol):
@@ -235,7 +243,7 @@ class ChatwootAgentService:
                     or not isinstance(snapshot.get("version"), str)):
                 raise RuntimeError("invalid_button_snapshot")
             if event.content == _CERTIFICATE_CONFIRM:
-                # Confirmation needs the authoritative Telegram metadata and
+                # Confirmation needs the authoritative button metadata and
                 # history. Retain the snapshot's duplicate-reply check above.
                 return None
             buffered = BufferedButtonApi(conversation)
@@ -304,7 +312,7 @@ class ChatwootAgentService:
                 f"Сборка: {release.revision or 'неизвестно'}\n"
                 f"Релиз: {release.released_at}\n"
                 f"LLM: {'включена' if settings.llm_enabled else 'выключена'}\n"
-                "Канал: Chatwoot → Telegram\n"
+                f"Канал: Chatwoot → {_chat_channel(conversation)}\n"
                 f"Отвечает: {'специалист' if _human_assigned(conversation) else 'бот'}\n"
                 f"Статус: {conversation.get('status', 'неизвестно')}"
             ))
@@ -429,7 +437,7 @@ class ChatwootAgentService:
         else:
             with timed_stage("workflow_write"):
                 await self._persist_workflow(event.conversation_id, seeded.record)
-                await self._persist_aid_requests(event.conversation_id, seeded)
+                await self._persist_aid_requests(event.conversation_id, seeded, channel=_chat_channel(conversation))
 
         # A notification is not a takeover. A real human assignment wins even
         # while we are notifying the duty team; do not publish a late model reply.
@@ -471,6 +479,14 @@ class ChatwootAgentService:
     ) -> AgentTurn | None:
         record = seeded.record
         aid_id = record.pending_aid_id
+        message = next((item for item in messages if item.get("id") == event.message_id), {})
+        metadata = message.get("content_attributes")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        vk = is_vk_message_source(message.get("source_id"))
+        if vk and metadata.get("nevidimy_vk_callback_data") != _CERTIFICATE_CONFIRM:
+            # A queued event from before the connector upgrade may still contain
+            # the raw action as text. It can redraw the preview but cannot claim.
+            return service._with_back_choice(record, service.scenario_flow.current(record))
         if (record.state != ConversationState.CERTIFICATE_PREVIEW.value
                 or aid_id not in CERTIFICATES or self._certificate_available is None):
             return None
@@ -478,12 +494,10 @@ class ChatwootAgentService:
         review = attributes.get(_RECIPIENT_REVIEW) or {}
         if review.get("contact_id") != event.contact_id:
             review = {}
-        message = next((item for item in messages if item.get("id") == event.message_id), {})
-        metadata = message.get("content_attributes")
-        is_telegram_button = (isinstance(metadata, dict)
-                              and metadata.get("nevidimy_telegram_callback_data") == _CERTIFICATE_CONFIRM)
+        provider = "vk" if vk else "telegram"
+        is_confirm_button = metadata.get(f"nevidimy_{provider}_callback_data") == _CERTIFICATE_CONFIRM
         if review.get("approved_message_id") and review.get("aid_id") == aid_id:
-            if not review.get("confirmation_message_id") and is_telegram_button:
+            if not review.get("confirmation_message_id") and is_confirm_button:
                 review = {**review, "confirmation_message_id": event.message_id}
                 await self._api.set_custom_attributes(event.conversation_id, {_RECIPIENT_REVIEW: review})
             if review.get("confirmation_message_id") == event.message_id:
@@ -500,9 +514,9 @@ class ChatwootAgentService:
             if resumed.certificate is not None:
                 return None
         if not review:
-            if not is_telegram_button:
+            if not is_confirm_button:
                 return None
-            first_name = metadata.get("nevidimy_telegram_first_name")
+            first_name = metadata.get(f"nevidimy_{provider}_first_name")
             history = _history_after_epoch(messages, record.context_epoch, event.message_id)
             with timed_stage("certificate_recipient"):
                 source = await self._gateway.certificate_recipient_signal(
@@ -869,14 +883,14 @@ class ChatwootAgentService:
         return True
 
     async def _persist_aid_requests(
-        self, conversation_id: int, seeded: _SeededConversation
+        self, conversation_id: int, seeded: _SeededConversation, *, channel: str = "Telegram",
     ) -> None:
         """Keep operator-needed request details in a Chatwoot-private note only."""
         for request in seeded.store.aid_requests:
             item = get_aid_item(request.aid_id)
             contact = request.contact_value or "не указан"
             method = {
-                "current_telegram": "этот чат Telegram", "other_telegram": "другой аккаунт Telegram",
+                "current_telegram": f"этот чат {channel}", "other_telegram": "другой аккаунт Telegram",
                 "phone": "телефон", "email": "электронная почта", "later": "указать позже",
             }.get(request.contact_method, "не указан")
             location = request.city or request.district or "не указано"

@@ -1,5 +1,6 @@
 """API-inbox bridge. This module contains no messenger or dialogue logic."""
 
+import asyncio
 import hashlib
 import hmac
 import mimetypes
@@ -45,15 +46,17 @@ class Chatwoot:
     def source(self, peer):
         return f"{self.settings.scope}:{peer}"
 
-    async def conversation(self, peer):
+    async def conversation(self, peer, *, name=None, avatar=None):
         source = self.source(peer)
         signature = hmac.new(self.settings.inbox_hmac_token.get_secret_value().encode(),
                              source.encode(), hashlib.sha256).hexdigest()
         # ContactInboxWithContactBuilder reuses this exact source_id on retries.
         contact = await self.http.json("POST", self.public, payload={
             "source_id": source, "identifier": source, "identifier_hash": signature,
-            "name": "ВКонтакте" if self.settings.provider == "vk" else "WhatsApp",
+            "name": name or ("ВКонтакте" if self.settings.provider == "vk" else "WhatsApp"),
         })
+        if (name or avatar) and contact.get("source_id") == source:
+            await self.enrich_contact(contact["id"], source, name, avatar)
         response = await self.api("GET", f"/contacts/{contact['id']}/conversations")
         conversations = response.get("payload")
         if not isinstance(conversations, list):
@@ -67,6 +70,27 @@ class Chatwoot:
             "source_id": source, "inbox_id": self.settings.inbox_id, "contact_id": contact["id"],
         })
         return conversation["id"]
+
+    async def enrich_contact(self, contact_id, source, name, avatar):
+        path = f"/contacts/{contact_id}"
+        try:
+            async with asyncio.timeout(3):
+                contact = (await self.api("GET", path)).get("payload") or {}
+                if contact.get("identifier") != source:
+                    return
+                fields = {}
+                if name and contact.get("name") in {None, "", "ВКонтакте"}:
+                    fields["name"] = name
+                if avatar and not contact.get("thumbnail"):
+                    form = aiohttp.FormData()
+                    for key, value in fields.items():
+                        form.add_field(key, value)
+                    form.add_field("avatar", avatar.data, filename=avatar.name, content_type=avatar.mime)
+                    await self.api("PUT", path, data=form)
+                elif fields:
+                    await self.api("PUT", path, fields)
+        except (TransportError, TimeoutError):
+            return  # Optional display details must not prevent message delivery.
 
     async def messages(self, conversation_id, *, before=None):
         query = f"?before={before}" if before is not None else ""
@@ -98,6 +122,11 @@ class Chatwoot:
             return
         path = f"/conversations/{conversation_id}/messages"
         payload = {"content": event["text"], "message_type": "incoming", "source_id": source}
+        if self.settings.provider == "vk" and event.get("callback_data"):
+            attributes = {"nevidimy_vk_callback_data": event["callback_data"]}
+            if event.get("callback_first_name"):
+                attributes["nevidimy_vk_first_name"] = event["callback_first_name"]
+            payload["content_attributes"] = attributes
         if not files:
             await self.api("POST", path, payload)
             return

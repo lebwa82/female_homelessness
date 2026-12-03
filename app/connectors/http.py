@@ -53,12 +53,12 @@ class Http:
             except (ValueError, UnicodeError):
                 raise TransportError(502) from None
 
-    async def download(self, url, *, allowed_hosts, headers=None, http_origin=""):
+    async def download(self, url, *, allowed_hosts, headers=None, http_origin="", allow_url=None):
         insecure = urlsplit(http_origin)
         for _ in range(5):
             parsed = urlsplit(url)
-            if (parsed.scheme not in {"https", "http"} or parsed.username or parsed.password
-                    or parsed.hostname not in allowed_hosts
+            allowed = allow_url(url) if allow_url is not None else parsed.hostname in allowed_hosts
+            if (parsed.scheme not in {"https", "http"} or parsed.username or parsed.password or not allowed
                     or parsed.scheme == "https" and parsed.port not in {None, 443}
                     or parsed.scheme == "http" and (
                         insecure.scheme != "http" or parsed.netloc != insecure.netloc)):

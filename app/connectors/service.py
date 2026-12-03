@@ -30,24 +30,36 @@ class ConnectorService:
         key = self.key(f"incoming:{event['peer']}:{event['id']}")
         if await self.redis.get(key):
             return
+        contact_details = {}
         if self.settings.provider == "whatsapp":
             await self.provider.received(event)
-        conversation = await self.chatwoot.conversation(event["peer"])
+        elif profile_lookup := getattr(self.provider, "profile", None):
+            profile_key = self.key(f"profile:{event['peer']}")
+            refresh = await self.redis.set(profile_key, "1", nx=True, ex=300)
+            confirming_certificate = event.get("callback_data") == "certificate:confirm"
+            profile = await profile_lookup(event["peer"]) if refresh or confirming_certificate else None
+            if profile and confirming_certificate:
+                event = {**event, "callback_first_name": profile.first_name}
+            if profile and refresh:
+                avatar = await self.provider.profile_avatar(profile.avatar_url) if profile.avatar_url else None
+                contact_details = {"name": profile.name, "avatar": avatar}
+        conversation = await self.chatwoot.conversation(event["peer"], **contact_details)
+        if contact_details:
+            await self.redis.expire(profile_key, 86400)
         files = []
         total = 0
         for description in event.get("files", []):
             try:
                 file = await self.provider.inbound_file(description)
-                total += len(file.data)
-                if total > self.settings.max_attachment_bytes:
+                if total + len(file.data) > self.settings.max_attachment_bytes:
                     raise ProviderError(413, retryable=False)
                 files.append(file)
+                total += len(file.data)
             except ProviderError as error:
                 if error.retryable:
                     raise
                 # Keep the text and make a rejected media upload visible to staff.
                 event = {**event, "text": event["text"] + "\n[Вложение недоступно коннектору.]"}
-                break
         await self.chatwoot.incoming(conversation, event, files)
         await self.remember(key)
 

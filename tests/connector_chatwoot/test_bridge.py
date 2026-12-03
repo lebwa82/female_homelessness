@@ -7,6 +7,7 @@ import pytest
 
 from app.connectors.chatwoot import Chatwoot
 from app.connectors.config import ConnectorSettings
+from app.connectors.http import File
 
 
 @pytest.fixture
@@ -52,6 +53,35 @@ async def test_bridge_posts_incoming_with_contact_sender_and_source(bridge):
     await bridge.incoming(7, {"id": "11", "peer": "42", "text": "Тест"}, [])
     assert bridge.http.json.call_args.kwargs["payload"] == {
         "content": "Тест", "message_type": "incoming", "source_id": "vk:3:42:11"}
+
+
+async def test_vk_callback_keeps_label_and_stores_provider_metadata(bridge):
+    bridge.http.json.side_effect = [{"payload": []}, {"id": 10}]
+    event = {"id": "11", "peer": "42", "text": "Нажата кнопка: «Выбрать».",
+             "callback_data": "certificate:confirm", "callback_first_name": "Тест"}
+    await bridge.incoming(7, event, [])
+    body = bridge.http.json.call_args.kwargs["payload"]
+    assert body["content"] == event["text"]
+    assert body["source_id"] == "vk:3:42:11"
+    assert body["content_attributes"] == {
+        "nevidimy_vk_callback_data": "certificate:confirm", "nevidimy_vk_first_name": "Тест",
+    }
+
+
+@pytest.mark.parametrize("identifier,updated", [("vk:3:42", True), ("other-contact", False)])
+async def test_vk_profile_enriches_only_authenticated_contact(bridge, identifier, updated):
+    bridge.http.json.side_effect = [
+        {"id": 9, "source_id": "vk:3:42", "name": "ВКонтакте"},
+        {"payload": {"identifier": identifier, "name": "ВКонтакте", "thumbnail": ""}},
+        *([{"payload": {"id": 9}}] if updated else []),
+        {"payload": [{"id": 7, "inbox_id": 2}]},
+    ]
+    assert await bridge.conversation("42", name="Тест", avatar=File("photo.jpg", "image/jpeg", b"jpeg")) == 7
+    writes = [call for call in bridge.http.json.call_args_list if call.args[0] == "PUT"]
+    assert len(writes) == int(updated)
+    if updated:
+        assert writes[0].args[1].endswith("/contacts/9")
+        assert writes[0].kwargs["data"] is not None
 
 
 @pytest.mark.parametrize("private,message_type", [(True, 1), (False, 0), (None, 1)])

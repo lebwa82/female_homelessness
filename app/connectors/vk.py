@@ -3,9 +3,11 @@
 import hashlib
 import hmac
 import json
-from urllib.parse import urlsplit
+from copy import deepcopy
 
-from app.connectors.http import File, ProviderError, TransportError, choices, chunks, multipart
+from app.connectors.http import File, ProviderError, TransportError, choices, chunks
+from app.connectors.vk_media import media_host, normalize_media, upload_attachment
+from app.connectors.vk_profile import download_avatar, lookup_profile
 
 
 class VK:
@@ -24,6 +26,11 @@ class VK:
             secret.encode(), self.settings.vk_secret.get_secret_value().encode(),
         )
 
+    def button_signature(self, peer, action):
+        value = f"vk-button:{self.settings.vk_group_id}:{peer}:{action}"
+        return hmac.digest(self.settings.vk_secret.get_secret_value().encode(),
+                           value.encode(), "sha256")[:16].hex()
+
     def incoming(self, payload):
         if payload.get("type") != "message_new":
             return []
@@ -40,27 +47,27 @@ class VK:
                 action = json.loads(action)
             except ValueError:
                 action = None
+        button = {}
         if isinstance(action, dict) and isinstance(action.get("action"), str):
-            text = action["action"][:256]
-        files = []
-        for attachment in message.get("attachments") or []:
-            kind = attachment.get("type")
-            if kind == "doc":
-                doc = attachment.get("doc") or {}
-                if isinstance(doc.get("url"), str):
-                    files.append({"url": doc["url"], "name": doc.get("title") or "document",
-                                  "mime": "application/octet-stream"})
-            elif kind == "photo":
-                sizes = (attachment.get("photo") or {}).get("sizes") or []
-                sizes = [s for s in sizes if isinstance(s.get("url"), str)]
-                if sizes:
-                    photo = max(sizes, key=lambda s: s.get("width", 0) * s.get("height", 0))
-                    files.append({"url": photo["url"], "name": "photo.jpg", "mime": "image/jpeg"})
-        if not text and message.get("attachments"):
+            value, signature = action["action"], action.get("signature")
+            if (0 < len(value) <= 256 and isinstance(signature, str) and signature.isascii()
+                    and not message.get("attachments") and not message.get("geo")
+                    and hmac.compare_digest(self.button_signature(peer, value), signature)):
+                button["callback_data"] = value
+                label = text.strip()[:40] if isinstance(text, str) else ""
+                text = f"Нажата кнопка: «{label}»." if label else "Нажата кнопка ВКонтакте."
+            elif "signature" not in action:
+                # Previously sent menu buttons remain usable. Sensitive actions
+                # still require verified provenance in the Agent Bot.
+                text = value[:256]
+        files, notes = normalize_media(message)
+        text = text.strip() if isinstance(text, str) else ""
+        if not text and files:
             text = "Входящее вложение ВКонтакте."
-        if not isinstance(text, str) or not text.strip():
+        text = "\n".join(filter(None, (text, *notes)))
+        if not text:
             return []
-        return [{"id": str(identity), "peer": str(peer), "text": text, "files": files}]
+        return [{"id": str(identity), "peer": str(peer), "text": text, "files": files, **button}]
 
     async def api(self, method, **payload):
         try:
@@ -80,21 +87,18 @@ class VK:
             raise ProviderError(502)
         return response["response"]
 
-    @staticmethod
-    def media_host(url):
-        parsed = urlsplit(url)
-        host = parsed.hostname or ""
-        if (parsed.scheme != "https" or parsed.username or parsed.port not in {None, 443}
-                or not any(host.endswith("." + suffix) for suffix in
-                           ("vk.com", "vkuser.net", "vk-cdn.net", "userapi.com"))):
-            raise ProviderError(400, retryable=False)
-        return host
+    media_host = staticmethod(media_host)
+
+    async def profile(self, peer):
+        return await lookup_profile(self.api, peer)
+
+    async def profile_avatar(self, url):
+        return await download_avatar(self.http, url)
 
     async def inbound_file(self, description):
         url = description["url"]
-        host = self.media_host(url)
         try:
-            data = await self.http.download(url, allowed_hosts={host})
+            data = await self.http.download(url, allowed_hosts=set(), allow_url=self.media_host)
         except TransportError as error:
             if 400 <= error.status < 500 and error.status != 429:
                 raise ProviderError(error.status, retryable=False) from None
@@ -107,10 +111,13 @@ class VK:
         # Keep inline keyboards within six rows. Each group remains a separate
         # resumable send with a stable VK random_id.
         for offset in range(0, len(items), 6):
-            buttons = [[{"action": {"type": "text", "label": str(item["title"])[:40],
-                                    "payload": json.dumps({"action": str(item["value"])},
-                                                          ensure_ascii=False)},
-                         "color": "secondary"}] for item in items[offset:offset + 6]]
+            buttons = []
+            for item in items[offset:offset + 6]:
+                value = str(item["value"])
+                label = "Продолжить в этом чате" if value == "contact:current_telegram" else str(item["title"])
+                action = {"type": "text", "label": label[:40],
+                          "payload": json.dumps({"action": value}, ensure_ascii=False)}
+                buttons.append([{"action": action, "color": "secondary"}])
             keyboard = {"one_time": False, "inline": True, "buttons": buttons}
             if offset == 0 and parts:
                 parts[-1]["keyboard"] = keyboard
@@ -126,17 +133,16 @@ class VK:
         if "text" in part:
             payload["message"] = part["text"]
         if "keyboard" in part:
-            payload["keyboard"] = json.dumps(part["keyboard"], ensure_ascii=False)
+            keyboard = deepcopy(part["keyboard"])
+            for row in keyboard["buttons"]:
+                for button in row:
+                    action = button["action"]
+                    body = json.loads(action["payload"])
+                    body["signature"] = self.button_signature(peer, body["action"])
+                    action["payload"] = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            payload["keyboard"] = json.dumps(keyboard, ensure_ascii=False)
         if file is not None:
-            server = await self.api("docs.getMessagesUploadServer", peer_id=peer, type="doc")
-            url = server["upload_url"]
-            self.media_host(url)
-            uploaded = await self.http.json("POST", url, data=multipart(file))
-            saved = await self.api("docs.save", file=uploaded["file"], title=file.name)
-            doc = saved["doc"]
-            payload["attachment"] = f"doc{doc['owner_id']}_{doc['id']}"
-            if doc.get("access_key"):
-                payload["attachment"] += f"_{doc['access_key']}"
+            payload["attachment"] = await upload_attachment(self.api, self.http, peer, file)
         identity = await self.api("messages.send", **payload)
         if type(identity) is not int or identity <= 0:
             raise ProviderError(502)

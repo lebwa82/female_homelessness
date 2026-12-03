@@ -49,12 +49,12 @@ def runtime():
     return api, service, signal, claim
 
 
-def incoming(api, message_id, content, *, callback=False, first_name=None):
+def incoming(api, message_id, content, *, callback=False, first_name=None, provider="telegram"):
     attributes = {}
     if callback:
-        attributes["nevidimy_telegram_callback_data"] = content
+        attributes[f"nevidimy_{provider}_callback_data"] = content
     if first_name is not None:
-        attributes["nevidimy_telegram_first_name"] = first_name
+        attributes[f"nevidimy_{provider}_first_name"] = first_name
     api.messages += ({
         "id": message_id,
         "message_type": "incoming",
@@ -62,6 +62,7 @@ def incoming(api, message_id, content, *, callback=False, first_name=None):
         "content": content,
         "content_attributes": attributes,
         "sender": {"id": 7, "type": "contact"},
+        **({"source_id": f"vk:3:42:{message_id}"} if provider == "vk" else {}),
     },)
     return event(content, message_id)
 
@@ -84,14 +85,16 @@ def approval_payload(message_id, *, sender_type="user", private=True, content=AP
 
 @pytest.mark.parametrize("source,first_name", [("profile_name", "Иван"), ("self_identification", None)])
 @pytest.mark.parametrize("aid_id", CERTIFICATES)
-async def test_certificate_confirmation_pauses_before_claim(runtime, source, first_name, aid_id):
+@pytest.mark.parametrize("provider", ["telegram", "vk"])
+async def test_certificate_confirmation_pauses_before_claim(runtime, source, first_name, aid_id, provider):
     api, service, signal, claim = runtime
     signal.return_value = source
     api.conversation["custom_attributes"].update(
         pending_aid_id=aid_id,
         scenario={"screen": AID_SCREENS[aid_id], "variant": 0, "dynamic_certificates": True},
     )
-    confirmation = incoming(api, 41, "certificate:confirm", callback=True, first_name=first_name)
+    confirmation = incoming(api, 41, "certificate:confirm", callback=True,
+                            first_name=first_name, provider=provider)
 
     assert await service.process(confirmation)
     assert not await service.process(confirmation)
@@ -162,13 +165,14 @@ async def test_assigned_operator_cannot_approve_before_recipient_requests_handof
 
 
 @pytest.mark.parametrize("answer", ["Для себя", "Не знаю"])
-async def test_review_handoff_requires_separate_approval_before_final_claim(runtime, answer):
+@pytest.mark.parametrize("provider", ["telegram", "vk"])
+async def test_review_handoff_requires_separate_approval_before_final_claim(runtime, answer, provider):
     api, service, signal, claim = runtime
-    await service.process(incoming(api, 41, "certificate:confirm", callback=True))
+    await service.process(incoming(api, 41, "certificate:confirm", callback=True, provider=provider))
     callback = answer == "Для себя"
     if callback:
         answer = choice(api, answer)
-    handoff = incoming(api, 42, answer, callback=callback)
+    handoff = incoming(api, 42, answer, callback=callback, provider=provider)
     assert await service.process(handoff)
     assert not await service.process(handoff)
     assert api.teams == [9]
@@ -180,7 +184,7 @@ async def test_review_handoff_requires_separate_approval_before_final_claim(runt
     await api.set_status(23, "open")
     await service.process(StaffMessage(43, 23, 4, return_to_bot=True))
     assert not api.conversation["custom_attributes"][REVIEW].get("approved_message_id")
-    await service.process(incoming(api, 44, "certificate:confirm", callback=True))
+    await service.process(incoming(api, 44, "certificate:confirm", callback=True, provider=provider))
     claim.assert_not_awaited()
 
     await api.assign_human(23, 4)
@@ -201,11 +205,11 @@ async def test_review_handoff_requires_separate_approval_before_final_claim(runt
     await service.process(approval)
     assert len(api.replies) == reply_count
     confirmation = choice(api, "Выбрать сертификат")
-    await service.process(incoming(api, 47, confirmation))
+    await service.process(incoming(api, 47, confirmation, provider=provider))
     claim.assert_not_awaited()
     assert api.conversation["custom_attributes"][REVIEW]["approved_message_id"] == 46
 
-    finish = incoming(api, 48, confirmation, callback=True)
+    finish = incoming(api, 48, confirmation, callback=True, provider=provider)
     assert await service.process(finish)
     assert not await service.process(finish)
 
@@ -278,6 +282,28 @@ def test_telegram_certificate_confirmation_requires_callback_metadata():
         "content_attributes": {"nevidimy_telegram_callback_data": "certificate:confirm"},
     })
     assert clicked is not None and clicked.content == "certificate:confirm"
+
+
+def test_vk_certificate_confirmation_requires_signed_webhook_and_button_metadata():
+    payload = {
+        "event": "message_created", "message_type": "incoming", "id": 41,
+        "conversation": {"id": 23, "channel": "Channel::Api"}, "sender": {"id": 7},
+        "inbox": {"id": 51}, "source_id": "vk:3:42:11", "content": "certificate:confirm",
+    }
+    assert parse_message_created(payload, trusted_snapshot=True) is None
+    payload["content_attributes"] = {"nevidimy_vk_callback_data": "certificate:confirm"}
+    assert parse_message_created(payload) is None
+    payload["content"] = "Нажата кнопка."
+    clicked = parse_message_created(payload, trusted_snapshot=True)
+    assert clicked is not None and clicked.content == "certificate:confirm"
+
+
+async def test_old_queued_vk_confirmation_redraws_preview_without_claim(runtime):
+    api, service, signal, claim = runtime
+    await service.process(incoming(api, 41, "certificate:confirm", provider="vk"))
+    assert any(button.id == "certificate:confirm" for button in api.replies[-1]["choices"])
+    signal.assert_not_awaited()
+    claim.assert_not_awaited()
 
 
 @pytest.mark.parametrize("changes", [
