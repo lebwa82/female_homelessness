@@ -126,7 +126,7 @@ def render(screen: str, *, revision: int = 0, context: dict | None = None,
                 and "available_certificate_aids" in context
                 and AIDS[target] not in context["available_certificate_aids"]):
             continue
-        if label.startswith("Вернуться") or target == "i1" and screen != "i1":
+        if label.startswith("Вернуться") or target == "i1" and screen not in {"i1", "i10"}:
             continue
         if context.get("awaiting_text") and label.startswith("Написать"):
             continue
@@ -274,8 +274,12 @@ class ScenarioFlow:
                 await self.event(record, "referral_source", "referral:source",
                                  source="skipped", job_key=data.get("job_key"))
                 return await self.show(record, "s39c")
-            if screen == "s39c" and target == "s39c":
-                return await self.show(record, "s39c", variant=1)
+            if screen == "i10":
+                if target == "i10a":
+                    return await self.show(record, target)
+                return await self._certificate_review_handoff(record, request_key)
+            if screen in {"s39c", "i10a"} and target == screen:
+                return await self.show(record, screen, variant=1)
             if screen == "i8" and target == "i8":
                 aid = data.get("aid_id")
                 if aid in CERTIFICATES and not data.get("submitted"):
@@ -355,9 +359,15 @@ class ScenarioFlow:
             # silently creating a request with an unknown selected aid.
             return await self.show(record, "i8", variant=0, certificate_paused=True)
         if callback == "human":
+            if screen in {"i10", "i10a"}:
+                return await self._certificate_review_handoff(record, request_key)
             await self.service._human_turn(record, "button", request_key=request_key)
             return await self.show(record, "i1")
         return None
+
+    async def _certificate_review_handoff(self, record, request_key: str) -> AgentTurn:
+        await self.service._human_turn(record, "certificate_recipient_review", request_key=request_key)
+        return await self.show(record, "i1", variant=1)
 
     async def _consultation_text(self, record, value: str, request_key: str) -> AgentTurn | None:
         """Called after policy checks; preserve literal answers, never infer a score."""
@@ -393,6 +403,13 @@ class ScenarioFlow:
         data = record.scenario
         screen = data.get("screen")
         # The caller has already checked safety and human-handoff policy.
+        if screen == "i10":
+            answer = " ".join(value.casefold().strip().rstrip(".!").split()).removeprefix("я ")
+            if answer in {"помогаю знакомой", "помогаю подруге", "хочу помочь знакомой",
+                          "хочу помочь знакомой женщине", "хочу помочь подруге",
+                          "для знакомой", "для подруги", "для другой женщины"}:
+                return await self.show(record, "i10a")
+            return await self._certificate_review_handoff(record, request_key)
         consultation_turn = await self._consultation_text(record, value, request_key)
         if consultation_turn is not None:
             return consultation_turn

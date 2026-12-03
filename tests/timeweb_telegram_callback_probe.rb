@@ -46,5 +46,24 @@ module Telegram
 end
 
 load File.expand_path('../deploy/timeweb/telegram_callback.rb', __dir__)
+
+def callback_attributes(author, data: 'certificate:confirm', bot: 'nevidima_bot')
+  params = { callback_query: { data: data, from: author,
+                               message: { from: { first_name: 'Другое' } } } }
+  Telegram::IncomingMessageService.new(bot, params).output.fetch(:content_attributes)
+end
+
+first_name = 'nevidimy_telegram_first_name'
+author = { first_name: ' Тест ', last_name: 'Лишнее', username: 'extra', id: 12 }
+expected = { 'in_reply_to_external_id' => 19,
+             'nevidimy_telegram_callback_data' => 'certificate:confirm', first_name => 'Тест' }
+raise 'unexpected_callback_profile_fields' unless callback_attributes(author) == expected
+raise 'wrong_callback_has_profile' if callback_attributes(author, data: 'human').key?(first_name)
+raise 'other_bot_has_profile' if callback_attributes(author, bot: 'other_bot').key?(first_name)
+['', ' ', "Тест\nИмя", 'я' * 65, "\xff".force_encoding('UTF-8'), 4, nil].each do |bad_name|
+  raise 'malformed_callback_profile' if callback_attributes({ first_name: bad_name }).key?(first_name)
+end
+raise 'missing_callback_profile' if callback_attributes(nil).key?(first_name)
+
 fixtures = JSON.parse(STDIN.read, symbolize_names: true)
 puts JSON.generate(fixtures.map { |f| Telegram::IncomingMessageService.new(f[:bot_name], f[:params]).output })

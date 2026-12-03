@@ -699,7 +699,8 @@ class ConversationService:
             await self.store.record_risk(record, assessment)
             decision = resolve_turn(policy_context)
             request_key = self._text_request_key(record, incoming.message_id, decision.effect)
-            if (self.scenario_flow and not decision.fallback_reason and decision.effect not in {
+            if (self.scenario_flow and (not decision.fallback_reason or record.scenario.get("screen") == "i10")
+                    and decision.effect not in {
                 PolicyEffect.SAFETY_ESCALATION, PolicyEffect.HUMAN_HANDOFF, PolicyEffect.CLOSE,
             }):
                 turn = await self.scenario_flow.text(record, incoming.text, request_key)

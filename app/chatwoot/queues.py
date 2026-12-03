@@ -77,7 +77,7 @@ class QueueCoordinator:
         })
 
     async def route(
-        self, conversation: dict, history, message_id: int, *, urgent=False, can_route
+        self, conversation: dict, history, message_id: int, *, use_default=False, can_route
     ) -> int | None:
         teams = await self.catalog()
         default = next((t for t in teams if t.id == self.default_id), None)
@@ -92,7 +92,7 @@ class QueueCoordinator:
             selected = next((t for t in teams if t.id == attrs.get("routing_team_id")), None)
         if selected:
             decision = RouteDecision(selected.id, {"reason": "existing_route_preserved"})
-        elif not urgent and not manual:
+        elif not use_default and not manual:
             memberships = await asyncio.gather(*(self.api.get_team_members(t.id) for t in teams))
             available = tuple(t for t, members in zip(teams, memberships, strict=True) if members)
             decision = await self.router.choose(history, available, default.id)

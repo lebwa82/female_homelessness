@@ -3,6 +3,7 @@
 module NevidimyTelegramCallback
   BOT_NAMES = %w[nevidima_bot_mvp_bot nevidima_bot].freeze
   DATA_ATTRIBUTE = 'nevidimy_telegram_callback_data'.freeze
+  FIRST_NAME_ATTRIBUTE = 'nevidimy_telegram_first_name'.freeze
   RECEIVED_AT_ATTRIBUTE = 'nevidimy_received_at_ms'.freeze
 
   private
@@ -29,7 +30,13 @@ module NevidimyTelegramCallback
     attributes = super
     return attributes unless BOT_NAMES.include?(inbox.channel.bot_name)
 
-    attributes = attributes.merge(DATA_ATTRIBUTE => callback_query_data) if nevidimy_callback?
+    if nevidimy_callback?
+      data = callback_query_data
+      attributes = attributes.merge(DATA_ATTRIBUTE => data)
+      if data == 'certificate:confirm' && (name = telegram_callback_first_name)
+        attributes[FIRST_NAME_ATTRIBUTE] = name
+      end
+    end
     received_at = params[RECEIVED_AT_ATTRIBUTE] || params[RECEIVED_AT_ATTRIBUTE.to_sym]
     # Unix milliseconds, bounded against malformed/future values. Old queued
     # work remains measurable; no source timestamp is inferred from user text.
@@ -38,6 +45,16 @@ module NevidimyTelegramCallback
       attributes = attributes.merge(RECEIVED_AT_ATTRIBUTE => received_at)
     end
     attributes
+  end
+
+  def telegram_callback_first_name
+    author = params.dig(:callback_query, :from)
+    name = author[:first_name] if author.respond_to?(:key?)
+    return unless name.is_a?(String) && name.encoding == Encoding::UTF_8 && name.valid_encoding?
+    return unless name.bytesize.between?(1, 256) && !name.match?(/[[:cntrl:]]/)
+
+    name = name.strip
+    name if name.length.between?(1, 64)
   end
 end
 

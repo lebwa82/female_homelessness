@@ -207,6 +207,10 @@ Dir.mktmpdir('nevidimy-message-projection-') do |directory|
   [[:internal, [internal]], [:external, [external]], [:mixed, [internal, external]],
    [:mixed_reversed, [external, internal]], [:multiple_internal, [internal, another_internal]], [:empty, []]].each do |name, bots|
     message = Message.new
+    if name == :internal
+      message.content_attributes = { 'nevidimy_telegram_callback_data' => 'certificate:confirm',
+                                     'nevidimy_telegram_first_name' => 'Тест' }
+    end
     event = OpenStruct.new(data: { message: message })
     listener = AgentBotListener.new(bots)
     NevidimyTurnTiming.spans.clear

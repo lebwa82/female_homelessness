@@ -41,13 +41,16 @@ from app.chatwoot.scenario_effects import (
 )
 from app.chatwoot.telemetry import event_timing, timed_stage
 from app.config import settings
-from app.domain import AgentTurn, ConversationState, IncomingMessage
+from app.domain import AgentTurn, Choice, ConversationState, IncomingMessage
 from app.release_info import active_release_info
+from app.scenario import AID_SCREENS, CERTIFICATES
 from app.service import ConversationService
 from app.store import CertificateClaimResult, ConversationRecord, InMemoryConversationStore
 from app.ui import HUMAN_CHOICE
 
 _CONTEXT_MARKER_PREFIX = "[women-help/context-epoch:"
+_CERTIFICATE_CONFIRM = "certificate:confirm"
+_RECIPIENT_REVIEW = "certificate_recipient_review"
 logger = logging.getLogger(__name__)
 _WORKFLOW_ATTRS = (
     "workflow_state",
@@ -231,6 +234,10 @@ class ChatwootAgentService:
             if (not isinstance(conversation, dict) or conversation.get("id") != event.conversation_id
                     or not isinstance(snapshot.get("version"), str)):
                 raise RuntimeError("invalid_button_snapshot")
+            if event.content == _CERTIFICATE_CONFIRM:
+                # Confirmation needs the authoritative Telegram metadata and
+                # history. Retain the snapshot's duplicate-reply check above.
+                return None
             buffered = BufferedButtonApi(conversation)
             candidate = copy.copy(self)
             candidate._api = buffered
@@ -321,9 +328,7 @@ class ChatwootAgentService:
             )
             pending = _custom_attributes(conversation).get("scenario_pending_input") or {}
             if pending.get("message_id") == event.message_id:
-                await self._api.set_custom_attributes(event.conversation_id, {
-                    "scenario_pending_input": None, "scenario_last_message_id": event.message_id,
-                })
+                await self._finish_input(event, attributes)
             return False
 
         await self._scenario_effects.answer_current(conversation)
@@ -331,17 +336,17 @@ class ChatwootAgentService:
         # while durable requests remain outside the navigable workflow snapshot.
         attributes = _custom_attributes(conversation)
         pending = attributes.get("scenario_pending_input") or {}
-        if pending.get("message_id") == event.message_id:
+        retrying = pending.get("message_id") == event.message_id
+        if retrying:
             conversation = {**conversation, "custom_attributes": {
                 **attributes, **pending["workflow"],
             }}
         else:
-            await self._api.set_custom_attributes(event.conversation_id, {
-                "scenario_pending_input": {
-                    "message_id": event.message_id,
-                    "workflow": {k: copy.deepcopy(attributes.get(k)) for k in _WORKFLOW_ATTRS},
-                },
-            })
+            pending = {
+                "message_id": event.message_id,
+                "workflow": {k: copy.deepcopy(attributes.get(k)) for k in _WORKFLOW_ATTRS},
+            }
+            await self._api.set_custom_attributes(event.conversation_id, {"scenario_pending_input": pending})
         claim = self._certificate_claim
 
         async def guarded_claim(
@@ -366,7 +371,14 @@ class ChatwootAgentService:
                     turn = await legacy_service.scenario_flow.show(seeded.record, "i9", variant=0)
                     turn = legacy_service._with_back_choice(seeded.record, turn)
             elif _is_callback(event.content):
-                turn = await legacy_service.handle_callback(seeded.incoming, event.content)
+                turn = None
+                if event.content == _CERTIFICATE_CONFIRM:
+                    turn = await self._certificate_recipient_turn(
+                        event, attributes, messages, seeded, legacy_service, pending,
+                        retrying=retrying,
+                    )
+                if turn is None:
+                    turn = await legacy_service.handle_callback(seeded.incoming, event.content)
             else:
                 turn = await legacy_service.handle_text(seeded.incoming)
                 if (seeded.record.state == ConversationState.OPEN_CONVERSATION.value
@@ -443,10 +455,75 @@ class ChatwootAgentService:
         await self._scenario_effects.menu_delivered(
             event.conversation_id, event.message_id, human_prompt=event.content == "human",
         )
-        await self._api.set_custom_attributes(event.conversation_id, {
-            "scenario_pending_input": None, "scenario_last_message_id": event.message_id,
-        })
+        await self._finish_input(event, _custom_attributes(current))
         return True
+
+    async def _finish_input(self, event: IncomingChatwootMessage, attributes: dict) -> None:
+        update = {"scenario_pending_input": None, "scenario_last_message_id": event.message_id}
+        review = attributes.get(_RECIPIENT_REVIEW) or {}
+        if review.get("confirmation_message_id") == event.message_id:
+            update[_RECIPIENT_REVIEW] = None
+        await self._api.set_custom_attributes(event.conversation_id, update)
+
+    async def _certificate_recipient_turn(
+        self, event: IncomingChatwootMessage, attributes: dict, messages: tuple[dict, ...],
+        seeded: _SeededConversation, service: ConversationService, pending: dict, *, retrying: bool,
+    ) -> AgentTurn | None:
+        record = seeded.record
+        aid_id = record.pending_aid_id
+        if (record.state != ConversationState.CERTIFICATE_PREVIEW.value
+                or aid_id not in CERTIFICATES or self._certificate_available is None):
+            return None
+
+        review = attributes.get(_RECIPIENT_REVIEW) or {}
+        if review.get("contact_id") != event.contact_id:
+            review = {}
+        message = next((item for item in messages if item.get("id") == event.message_id), {})
+        metadata = message.get("content_attributes")
+        is_telegram_button = (isinstance(metadata, dict)
+                              and metadata.get("nevidimy_telegram_callback_data") == _CERTIFICATE_CONFIRM)
+        if review.get("approved_message_id") and review.get("aid_id") == aid_id:
+            if not review.get("confirmation_message_id") and is_telegram_button:
+                review = {**review, "confirmation_message_id": event.message_id}
+                await self._api.set_custom_attributes(event.conversation_id, {_RECIPIENT_REVIEW: review})
+            if review.get("confirmation_message_id") == event.message_id:
+                return None
+            return service._with_back_choice(record, service.scenario_flow.current(record))
+
+        if retrying:
+            if pending.get("recipient_checked") and not review:
+                return None
+            # A callback interrupted during a deployment may have reserved a
+            # certificate under the previous version before classification existed.
+            request_key = service._callback_request_key(record, event.content, event.message_id)
+            resumed = await seeded.store.resume_aid_request(record, aid_id, request_key)
+            if resumed.certificate is not None:
+                return None
+        if not review:
+            if not is_telegram_button:
+                return None
+            first_name = metadata.get("nevidimy_telegram_first_name")
+            history = _history_after_epoch(messages, record.context_epoch, event.message_id)
+            with timed_stage("certificate_recipient"):
+                source = await self._gateway.certificate_recipient_signal(
+                    first_name if isinstance(first_name, str) else None, history,
+                )
+            if source is None:
+                # Keep the decision bound to this callback if delivery is retried.
+                await self._api.set_custom_attributes(event.conversation_id, {
+                    "scenario_pending_input": {**pending, "recipient_checked": True},
+                })
+                return None
+            review = {"contact_id": event.contact_id, "aid_id": aid_id,
+                      "message_id": event.message_id, "source": source}
+            await self._api.set_custom_attributes(event.conversation_id, {_RECIPIENT_REVIEW: review})
+        elif review["aid_id"] != aid_id:
+            review = {"contact_id": event.contact_id, "aid_id": aid_id,
+                      "message_id": event.message_id, "source": review["source"]}
+            await self._api.set_custom_attributes(event.conversation_id, {_RECIPIENT_REVIEW: review})
+
+        turn = await service.scenario_flow.show(record, "i10", variant=int(review["source"] != "profile_name"))
+        return service._with_back_choice(record, turn)
 
     async def _bot_may_apply_turn(self, event: IncomingChatwootMessage) -> bool:
         # Native assignment and public replies can change while our local lock is held.
@@ -600,6 +677,9 @@ class ChatwootAgentService:
             await self._scenario_effects.plan_consultation(event)
             return  # Scheduling alone never changes ownership or the current menu.
         conversation = await self._api.get_conversation(event.conversation_id)
+        if event.certificate_recipient_approval:
+            await self._approve_certificate_recipient(event, conversation)
+            return
         attrs = _custom_attributes(conversation)
         if event.message_id <= max(_epoch(attrs.get("ownership_last_staff_message_id")),
                                   _epoch(attrs.get("scenario_last_message_id"))):
@@ -651,6 +731,45 @@ class ChatwootAgentService:
                 event_key=f"return-to-bot:{event.message_id}",
             )
 
+    async def _approve_certificate_recipient(self, event: StaffMessage, conversation: dict) -> None:
+        attrs = _custom_attributes(conversation)
+        review = attrs.get(_RECIPIENT_REVIEW) or {}
+        aid_id = review.get("aid_id")
+        if (aid_id not in CERTIFICATES or not review.get("handoff_message_id")
+                or event.message_id <= max(_epoch(review.get("handoff_message_id")),
+                                           _epoch(attrs.get("last_clear_message_id")),
+                                           _epoch(attrs.get("scenario_last_message_id")))
+                or event.message_id < _epoch(attrs.get("ownership_last_staff_message_id"))):
+            return
+        approver = _assigned_user_id(conversation)
+        if review.get("approved_message_id"):
+            if review["approved_message_id"] != event.message_id or approver not in {None, event.sender_id}:
+                return
+        else:
+            if approver != event.sender_id:
+                return
+            await self._api.set_custom_attributes(event.conversation_id, {
+                _RECIPIENT_REVIEW: {**review, "approved_message_id": event.message_id},
+                "workflow_state": ConversationState.CERTIFICATE_PREVIEW.value,
+                "pending_aid_id": aid_id,
+                "scenario": {"screen": AID_SCREENS[aid_id], "variant": 0, "dynamic_certificates": True},
+                "scenario_pending_input": None,
+                "ownership_last_staff_message_id": event.message_id,
+            })
+        if approver is not None:
+            await self._api.unassign_human(event.conversation_id)
+        if conversation.get("status") != "pending":
+            await self._api.set_status(event.conversation_id, "pending")
+        if not _bot_owns(await self._sync_owner(event.conversation_id)):
+            return
+        turn_key = f"certificate-recipient-approved:{event.message_id}"
+        if not await self._api.has_reply_for_turn(event.conversation_id, turn_key):
+            await self._api.send_reply(
+                event.conversation_id, text="Можно продолжить оформление выбранного сертификата.",
+                choices=(Choice(id=_CERTIFICATE_CONFIRM, label="Выбрать сертификат"), HUMAN_CHOICE),
+                turn_key=turn_key,
+            )
+
     async def _control_reply(self, event: IncomingChatwootMessage, text: str) -> bool:
         """Service commands explain ownership without advancing forms or surveys."""
         turn_key = f"message:{event.message_id}"
@@ -676,11 +795,15 @@ class ChatwootAgentService:
                 store=seeded.store, gateway=self._gateway, html_scenario=True,
                 certificate_available=self._certificate_available,
             ).clear(seeded.incoming)
+            review = attrs.get(_RECIPIENT_REVIEW) or {}
+            review = {key: value for key, value in review.items()
+                      if key not in {"approved_message_id", "confirmation_message_id"}}
             await self._persist_workflow(
                 event.conversation_id,
                 seeded.record,
                 extra={"last_clear_message_id": event.message_id,
-                       "scenario_pending_input": None, "scenario_last_message_id": event.message_id},
+                       "scenario_pending_input": None, "scenario_last_message_id": event.message_id,
+                       **({_RECIPIENT_REVIEW: review} if review else {})},
             )
         await self._api.add_private_note(
             event.conversation_id,
@@ -708,17 +831,33 @@ class ChatwootAgentService:
         conversation = await self._sync_owner(event.conversation_id)
         if not _bot_owns(conversation):
             return False
+        attrs = _custom_attributes(conversation)
+        review = attrs.get(_RECIPIENT_REVIEW) or {}
+        screen = (attrs.get("scenario") or {}).get("screen")
+        certificate_handoff = (screen in {"i10", "i10a"} and review.get("contact_id") == event.contact_id
+                               and any(action[1] == "human_handoff" for action in seeded.store.actions))
+        if certificate_handoff and not review.get("handoff_message_id"):
+            await self._api.set_custom_attributes(event.conversation_id, {
+                _RECIPIENT_REVIEW: {**review, "handoff_message_id": event.message_id},
+            })
         history = _history_after_epoch(messages, seeded.record.context_epoch, event.message_id)
         selected = await self._queues.route(
             conversation,
             (*history, ("user", event.content)),
             event.message_id,
-            urgent=any(a[1] == "safety_escalation" for a in seeded.store.actions),
+            use_default=certificate_handoff or any(a[1] == "safety_escalation" for a in seeded.store.actions),
             can_route=_bot_owns,
         )
         if selected is None:
             await self._sync_owner(event.conversation_id)
             return False
+        if certificate_handoff:
+            item = get_aid_item(review["aid_id"])
+            if item is not None:
+                await self._api.add_private_note(
+                    event.conversation_id, f"Нужно уточнить получателя сертификата. Вид помощи: {item.label}.",
+                    event_key=f"certificate-recipient-review:{review['message_id']}",
+                )
         await self._persist_workflow(
             event.conversation_id,
             seeded.record,
@@ -866,6 +1005,13 @@ def _human_assigned(conversation: dict[str, Any]) -> bool:
     return kind != "AgentBot" and bool(meta.get("assignee") or conversation.get("assignee_id"))
 
 
+def _assigned_user_id(conversation: dict[str, Any]) -> int | None:
+    if not _human_assigned(conversation):
+        return None
+    assignee = (conversation.get("meta") or {}).get("assignee") or {}
+    return assignee.get("id") or conversation.get("assignee_id")
+
+
 def _bot_owns(conversation: dict[str, Any]) -> bool:
     return not (
         _human_assigned(conversation)
@@ -885,7 +1031,7 @@ def _latest_staff_message(
             "message_type": "outgoing" if message.get("message_type") == 1
             else message.get("message_type"),
         })
-        if staff is not None and not staff.consultation_schedule:
+        if staff is not None and not (staff.consultation_schedule or staff.certificate_recipient_approval):
             candidates.append(staff)
     return max(candidates, key=lambda e: e.message_id, default=None)
 

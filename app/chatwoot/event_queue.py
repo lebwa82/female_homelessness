@@ -60,6 +60,8 @@ class DurableEventQueue:
                 for field in ("consultation_aid_id", "occurred_at"):
                     if payload[field] is None:
                         payload.pop(field)
+                if not payload["certificate_recipient_approval"]:
+                    payload.pop("certificate_recipient_approval")
         fields = {"type": kind, "payload": json.dumps(payload, ensure_ascii=False)}
         if isinstance(event, IncomingChatwootMessage):
             snapshot = validated_button_snapshot(event.button_snapshot, event)

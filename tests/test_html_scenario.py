@@ -27,7 +27,7 @@ from scripts.import_scenario import SOURCE, TARGET, compile_copy
 
 def test_html_copy_is_generated_and_has_valid_targets():
     assert TARGET.read_text() == compile_copy(SOURCE.read_text())
-    assert len(SCREENS) == 60
+    assert len(SCREENS) == 62
     assert all(b["target"] in SCREENS for s in SCREENS.values() for b in s["buttons"])
 
 

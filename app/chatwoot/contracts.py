@@ -47,12 +47,14 @@ _BOT_BOOKKEEPING_ATTRIBUTES = frozenset({
     "scenario_event_receipts",
     "scenario_followups",
     "scenario_referral_source",
+    "certificate_recipient_review",
     "bot_last_diagnostics",
     "bot_last_decision",
 })
 
 
 RETURN_TO_BOT = "[women-help:return-to-bot]"
+CERTIFICATE_RECIPIENT_APPROVED = "[women-help:certificate-recipient-approved]"
 # DEPRECATED: generic completion/planning commands are compatibility entrypoints.
 # New consultation macros must use the typed CONSULTATION_SUCCESS commands below.
 CONSULTATION_COMPLETED = "[women-help:consultation-completed]"
@@ -76,6 +78,7 @@ class StaffMessage:
     consultation_schedule: str | None = None
     consultation_aid_id: str | None = None
     occurred_at: str | None = None
+    certificate_recipient_approval: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +120,7 @@ def parse_staff_message(payload: object) -> StaffMessage | None:
         return None
     returning = payload.get("private") is True and payload.get("content") == RETURN_TO_BOT
     content = payload.get("content") or ""
+    certificate_approval = payload.get("private") is True and content == CERTIFICATE_RECIPIENT_APPROVED
     completed = payload.get("private") is True and content == CONSULTATION_COMPLETED
     aid_id = (CONSULTATION_SUCCESS.get(content)
               if payload.get("private") is True and isinstance(content, str) else None)
@@ -130,7 +134,7 @@ def parse_staff_message(payload: object) -> StaffMessage | None:
         candidate = content[len(prefix):-1]
         if len(candidate) == 24 and all(c in "0123456789abcdef" for c in candidate):
             completed, request_id = True, candidate
-    if payload.get("private") is True and not (returning or completed or scheduling):
+    if payload.get("private") is True and not (returning or completed or scheduling or certificate_approval):
         return None
     ids = [_positive_int(v) for v in (payload.get("id"), conversation.get("id"), sender.get("id"))]
     if None in ids:
@@ -138,7 +142,8 @@ def parse_staff_message(payload: object) -> StaffMessage | None:
     return StaffMessage(*ids, return_to_bot=returning,
                         consultation_completed=completed, request_id=request_id,
                         consultation_schedule=scheduling, consultation_aid_id=aid_id,
-                        occurred_at=_staff_event_time(payload.get("created_at")) if aid_id else None)
+                        occurred_at=_staff_event_time(payload.get("created_at")) if aid_id else None,
+                        certificate_recipient_approval=certificate_approval)
 
 
 def _staff_event_time(value: object) -> str | None:
@@ -251,6 +256,9 @@ def parse_message_created(
     # on conversation, not inbox; retain the older inbox hint for compatibility.
     attributes = payload.get("content_attributes")
     channel = conversation.get("channel", inbox.get("channel_type"))
+    if (channel == "Channel::Telegram" and content.strip() == "certificate:confirm"
+            and not (isinstance(attributes, dict) and "nevidimy_telegram_callback_data" in attributes)):
+        return None  # The reserved command must originate from a real Telegram button.
     if (channel == "Channel::Telegram" and isinstance(attributes, dict)
             and "nevidimy_telegram_callback_data" in attributes):
         callback = attributes["nevidimy_telegram_callback_data"]
