@@ -16,6 +16,7 @@ from app.scenario import CERTIFICATES, CONSULTATION_IDS, NEEDS
 MSK = ZoneInfo("Europe/Moscow")
 SUCCESS_CONSULTATIONS = frozenset(CONSULTATION_IDS)
 REFERRAL_JOB = "referral:source"
+REFERRAL_IDLE = timedelta(minutes=5)
 HUMAN_REMINDER_JOB = "human:reminder"
 HUMAN_REMINDER_TEXT = "Вы можете просто написать сюда пару слов — человек ответит"
 IDLE_PROMPT_IDS = {"i4": "menu_message_id", "i1": "prompt_message_id"}
@@ -86,7 +87,7 @@ def attrs(conversation: dict) -> dict:
 def schedule_referral(jobs: dict, current: dict, now: datetime) -> dict:
     if current.get("scenario_referral_source"):
         return jobs
-    return schedule(jobs, REFERRAL_JOB, "s39", now + timedelta(minutes=3), {})
+    return schedule(jobs, REFERRAL_JOB, "s39", now + REFERRAL_IDLE, {})
 
 
 def referral_ready(current: dict) -> bool:
@@ -127,10 +128,12 @@ def review_job(jobs: dict, key: str, request: dict, end: datetime,
     }}
 
 
-def returning_after_day(messages: tuple[dict, ...], message_id: int, now: datetime) -> bool:
-    previous = []
+def latest_public_message_at(
+    messages: tuple[dict, ...], *, before_id: int | None = None,
+) -> datetime | None:
+    timestamps = []
     for message in messages:
-        if (message.get("id", 0) >= message_id or message.get("private")
+        if ((before_id is not None and message.get("id", 0) >= before_id) or message.get("private")
                 or message.get("message_type") not in {0, 1, "incoming", "outgoing"}):
             continue
         value = message.get("created_at")
@@ -138,10 +141,15 @@ def returning_after_day(messages: tuple[dict, ...], message_id: int, now: dateti
             stamp = (datetime.fromtimestamp(value, UTC) if isinstance(value, (int, float))
                      else datetime.fromisoformat(value))
             if stamp.tzinfo is not None:
-                previous.append(stamp)
+                timestamps.append(stamp)
         except (TypeError, ValueError, OverflowError):
             continue
-    return bool(previous and now - max(previous) >= timedelta(days=1))
+    return max(timestamps, default=None)
+
+
+def returning_after_day(messages: tuple[dict, ...], message_id: int, now: datetime) -> bool:
+    latest = latest_public_message_at(messages, before_id=message_id)
+    return latest is not None and now - latest >= timedelta(days=1)
 
 
 class ScenarioEffects:
@@ -473,8 +481,21 @@ class ScenarioEffects:
                 continue
             if job["state"] != "pending" or datetime.fromisoformat(job["due_at"]) > now:
                 continue
-            if job["screen"] == "s39" and not referral_ready(current):
-                continue
+            if job["screen"] == "s39":
+                if not referral_ready(current):
+                    continue
+                conversation_id = conversation["id"]
+                # Stored messages can arrive before their webhooks are processed.
+                messages = await self.api.get_messages(conversation_id)
+                latest = latest_public_message_at(messages)
+                # A previously delivered survey must still reach send deduplication.
+                if (latest is not None and latest + REFERRAL_IDLE > now
+                        and not await self.api.has_reply_for_turn(
+                            conversation_id, f"scenario-followup:{key}", messages=messages,
+                        )):
+                    jobs[key] = {**job, "due_at": daytime(latest + REFERRAL_IDLE).isoformat()}
+                    await self.api.set_custom_attributes(conversation_id, {"scenario_followups": jobs})
+                    continue
             prompt_id = IDLE_PROMPT_IDS.get(job["screen"])
             if prompt_id:
                 # Also check stored messages: an incoming webhook may still be

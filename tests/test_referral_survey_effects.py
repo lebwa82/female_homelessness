@@ -49,7 +49,7 @@ async def test_successful_certificate_schedules_once_without_replacing_other_job
     first = deepcopy(jobs(api)[REFERRAL])
     assert first == {
         "screen": "s39", "state": "pending",
-        "due_at": (NOW + timedelta(minutes=3)).isoformat(), "context": {},
+        "due_at": (NOW + timedelta(minutes=5)).isoformat(), "context": {},
     }
     assert jobs(api)["review:existing"] == existing["review:existing"]
     assert jobs(api)["certificate:issued"]["screen"] == "s5"
@@ -107,7 +107,7 @@ async def test_referral_uses_existing_daytime_window(runtime):
     late = NOW.replace(hour=16, minute=59)
     effects.clock = lambda: late
     await certificate(effects)
-    assert jobs(api)[REFERRAL]["due_at"] == daytime(late + timedelta(minutes=3)).isoformat()
+    assert jobs(api)[REFERRAL]["due_at"] == daytime(late + timedelta(minutes=5)).isoformat()
     assert datetime.fromisoformat(jobs(api)[REFERRAL]["due_at"]).day == late.day + 1
 
 
@@ -117,7 +117,7 @@ async def test_due_referral_only_uses_completed_or_menu_screens(runtime, screen)
     api, effects = runtime
     await certificate(effects)
     attrs(api)["scenario"] = {"screen": screen}
-    effects.clock = lambda: NOW + timedelta(minutes=3)
+    effects.clock = lambda: NOW + timedelta(minutes=5)
     assert (await effects.due(api.conversation))[0] == REFERRAL
 
 
@@ -145,7 +145,7 @@ async def test_referral_waits_for_active_workflow_without_mutating_it(runtime, c
     if "scenario" in changes:
         attrs(api)["scenario"] = changes["scenario"]
     before = deepcopy(attrs(api))
-    effects.clock = lambda: NOW + timedelta(minutes=3)
+    effects.clock = lambda: NOW + timedelta(minutes=5)
     assert await effects.due(api.conversation) is None
     assert attrs(api) == before
 
@@ -154,7 +154,7 @@ async def test_referral_can_recover_its_own_unsent_screen(runtime):
     api, effects = runtime
     await certificate(effects)
     attrs(api)["scenario"] = {"screen": "s39", "job_key": REFERRAL}
-    effects.clock = lambda: NOW + timedelta(minutes=3)
+    effects.clock = lambda: NOW + timedelta(minutes=5)
     assert (await effects.due(api.conversation))[0] == REFERRAL
 
 
@@ -163,8 +163,54 @@ async def test_deferred_referral_does_not_block_other_due_jobs(runtime):
     await certificate(effects)
     jobs(api)["other"] = due_job("s5")
     attrs(api)["scenario"] = {"screen": "s35b"}
-    effects.clock = lambda: NOW + timedelta(minutes=3)
+    effects.clock = lambda: NOW + timedelta(minutes=5)
     assert (await effects.due(api.conversation))[0] == "other"
+
+
+@pytest.mark.parametrize("message_type", [0, 1, "incoming", "outgoing"])
+async def test_referral_uses_latest_public_message_timestamp(runtime, message_type):
+    api, effects = runtime
+    await certificate(effects)
+    attrs(api)["scenario"] = {"screen": "s2"}
+    latest = NOW + timedelta(minutes=4)
+    api.messages = (
+        {"id": 40, "message_type": message_type, "private": False,
+         "created_at": latest.isoformat()},
+        {"id": 41, "message_type": 0, "private": False, "created_at": NOW.timestamp()},
+    )
+
+    effects.clock = lambda: NOW + timedelta(minutes=5)
+    assert await effects.due(api.conversation) is None
+    due = latest + timedelta(minutes=5)
+    assert jobs(api)[REFERRAL]["due_at"] == due.isoformat()
+    assert jobs(api)[REFERRAL]["state"] == "pending"
+
+    noise = due - timedelta(seconds=1)
+    api.messages += (
+        {"id": 42, "message_type": 1, "private": True, "created_at": noise.timestamp()},
+        {"id": 43, "message_type": 2, "private": False, "created_at": noise.timestamp()},
+    )
+    effects.clock = lambda: noise
+    assert await effects.due(api.conversation) is None
+    effects.clock = lambda: due
+    assert (await effects.due(api.conversation))[0] == REFERRAL
+
+
+async def test_legacy_referral_due_is_postponed_without_blocking_another_job(runtime):
+    api, effects = runtime
+    legacy_due = NOW + timedelta(minutes=3)
+    attrs(api).update(scenario={"screen": "s2"}, scenario_followups={
+        REFERRAL: {**due_job("s39"), "due_at": legacy_due.isoformat()},
+        "other": {**due_job("s5"), "due_at": (legacy_due + timedelta(seconds=1)).isoformat()},
+    })
+    api.messages = (
+        {"id": 41, "message_type": 1, "private": False, "created_at": NOW.timestamp()},
+    )
+
+    effects.clock = lambda: legacy_due + timedelta(seconds=1)
+    assert (await effects.due(api.conversation))[0] == "other"
+    assert jobs(api)[REFERRAL]["due_at"] == (NOW + timedelta(minutes=5)).isoformat()
+    assert jobs(api)[REFERRAL]["state"] == "pending"
 
 
 @pytest.mark.parametrize("source,label", [
@@ -239,7 +285,7 @@ async def test_service_referral_respects_ownership_and_active_input(runtime, blo
     else:
         attrs(api)["scenario"] = {"screen": "s35d", "awaiting_text": True}
     service = ChatwootAgentService(api, gateway=StubGateway(ordinary_evaluation()), duty_team_id=9)
-    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=3)
+    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=5)
     before = deepcopy(attrs(api)["scenario"])
     assert not await service.send_due_followup(23)
     assert attrs(api)["scenario"] == before
@@ -263,7 +309,7 @@ async def test_certificate_referral_sends_from_navigation_menus(runtime, screen,
     await certificate(effects)
     attrs(api).update(scenario={"screen": screen}, workflow_state=workflow)
     service = ChatwootAgentService(api)
-    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=3)
+    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=5)
 
     if assigned:
         await api.assign_human(23, 4)
@@ -286,13 +332,19 @@ async def test_service_lost_referral_ack_recovers_without_duplicate_or_reminder(
     await certificate(effects)
     attrs(api)["scenario"] = {"screen": "s34b"}
     service = ChatwootAgentService(api, gateway=StubGateway(ordinary_evaluation()), duty_team_id=9)
-    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=2)
+    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=4)
     assert not await service.send_due_followup(23)
-    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=3)
+    due = NOW + timedelta(minutes=5)
+    service._scenario_effects.clock = lambda: due
     original = api.send_reply
 
     async def fail_after_write(*args, **kwargs):
-        await original(*args, **kwargs)
+        message_id = await original(*args, **kwargs)
+        api.messages += (
+            {"id": message_id, "message_type": 1, "private": False,
+             "created_at": due.timestamp(),
+             "content_attributes": {"bot_turn_key": kwargs["turn_key"]}},
+        )
         raise RuntimeError("lost_reply_ack")
 
     monkeypatch.setattr(api, "send_reply", fail_after_write)
