@@ -8,6 +8,7 @@ from test_chatwoot_service import FakeChatwoot, StubGateway, ordinary_evaluation
 
 from app.chatwoot.scenario_effects import ScenarioEffects, daytime
 from app.chatwoot.service import ChatwootAgentService
+from app.scenario import copy_text
 
 NOW = datetime(2026, 11, 1, 10, tzinfo=UTC)
 REFERRAL = "referral:source"
@@ -121,6 +122,7 @@ async def test_due_referral_only_uses_completed_or_menu_screens(runtime, screen)
 
 
 @pytest.mark.parametrize("changes", [
+    {"scenario": {"screen": "s36"}},
     {"scenario": {"screen": "s35b"}},
     {"scenario": {"screen": "s35d"}},
     {"scenario": {"screen": "s34", "draft_key": "draft"}},
@@ -243,6 +245,40 @@ async def test_service_referral_respects_ownership_and_active_input(runtime, blo
     assert attrs(api)["scenario"] == before
     assert jobs(api)[REFERRAL]["state"] == "pending"
     assert api.replies == []
+
+
+@pytest.mark.parametrize(
+    ("screen", "workflow", "assigned"),
+    [
+        ("s21", "choosing_aid", False),
+        ("s22", "choosing_aid", False),
+        ("s23", "choosing_aid", False),
+        ("s24", "choosing_aid", False),
+        ("s25", "choosing_aid", False),
+        ("i9", "scenario", True),
+    ],
+)
+async def test_certificate_referral_sends_from_navigation_menus(runtime, screen, workflow, assigned):
+    api, effects = runtime
+    await certificate(effects)
+    attrs(api).update(scenario={"screen": screen}, workflow_state=workflow)
+    service = ChatwootAgentService(api)
+    service._scenario_effects.clock = lambda: NOW + timedelta(minutes=3)
+
+    if assigned:
+        await api.assign_human(23, 4)
+        assert not await service.send_due_followup(23)
+        assert jobs(api)[REFERRAL]["state"] == "pending"
+        assert api.replies == []
+        await api.unassign_human(23)
+
+    assert await service.send_due_followup(23)
+    assert attrs(api)["scenario"]["screen"] == "s39"
+    assert jobs(api)[REFERRAL]["state"] == "sent"
+    assert not await service.send_due_followup(23)
+    assert [(reply["turn_key"], reply["text"]) for reply in api.replies] == [
+        ("scenario-followup:referral:source", copy_text("s39")),
+    ]
 
 
 async def test_service_lost_referral_ack_recovers_without_duplicate_or_reminder(runtime, monkeypatch):

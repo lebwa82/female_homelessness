@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.catalog import get_aid_item
-from app.scenario import CERTIFICATES, CONSULTATION_IDS
+from app.scenario import CERTIFICATES, CONSULTATION_IDS, NEEDS
 
 MSK = ZoneInfo("Europe/Moscow")
 SUCCESS_CONSULTATIONS = frozenset(CONSULTATION_IDS)
@@ -98,14 +98,17 @@ def referral_ready(current: dict) -> bool:
             ))):
         return False
     if current.get("workflow_state") not in {
-        None, "scenario", "open_conversation", "discovering_need", "aid_requested", "closed",
+        None, "scenario", "open_conversation", "discovering_need", "choosing_aid",
+        "aid_requested", "closed",
     }:
         return False
-    # Completed requests and the main menu are safe. In particular, do not
-    # replace a consultation draft, the legal-topic form or another survey.
-    return scenario.get("screen") in {
-        "s2", "s31b", "s32b", "s33c", "s37b", "s34b", "s35c", "s38b", "i2", "s1a",
-    } or scenario.get("screen") == "s39" and scenario.get("job_key") == REFERRAL_JOB
+    screen = scenario.get("screen")
+    # Category menus are safe to leave. The free-text request screen is a form.
+    if screen in NEEDS and screen != "s36":
+        return True
+    return screen in {
+        "s2", "s31b", "s32b", "s33c", "s37b", "s34b", "s35c", "s38b", "i2", "i9", "s1a",
+    } or screen == "s39" and scenario.get("job_key") == REFERRAL_JOB
 
 
 def review_job(jobs: dict, key: str, request: dict, end: datetime,
