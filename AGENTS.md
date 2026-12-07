@@ -19,6 +19,7 @@
 
 ## Git delivery
 
+- Give every Git commit a clear subject and a detailed body. Explain what changed, why it was needed, and how it was verified. Expand on decisions or limitations that a future reader needs to understand the history.
 - Standing user authorization: after completing requested project changes and relevant checks, commit the in-scope changes and push them to `origin/main` without asking again. Preserve unrelated unfinished work, integrate remote updates non-destructively, and verify that the remote branch contains the delivered commits. Never force-push.
 - This authorization covers Git publication, not deployment or other production mutations; those retain their separate approval boundaries.
 
