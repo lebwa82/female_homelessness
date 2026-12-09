@@ -4,6 +4,7 @@
 
 - Answer in the user's language, concisely; use feminine forms in Russian. Distinguish verified results, inference and remaining work. Report local checks, Git publication and live production verification separately.
 - For implementation, finish the smallest in-scope change, relevant regression checks and final diff/status. Diagnosis or review alone does not authorize implementation. Preserve unrelated dirty and untracked work.
+- After creating, changing or fixing bot functionality, use the local `telegram-desktop-e2e` skill when available. Run relevant local tests first and verify the affected flow with real Telegram Desktop clicks after an authorized deployment. Record undeployed, blocked or failed live checks explicitly; local/API tests and old chat messages are not Desktop E2E evidence. Repeat the live check after each deployment even if the source fingerprint is unchanged.
 - Prefer maintained project tools and installed skills. Repair only prerequisites needed for the requested outcome; optional tooling or an unavailable knowledge base must not block independent work.
 - Retain background operation IDs, await completion and inspect results. Read back uncertain external writes before retrying.
 
