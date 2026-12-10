@@ -1,3 +1,4 @@
+-- name: consultation_requests_created
 -- Объёмы создания и завершения по датам соответствующих отметок.
 SELECT
     account_id,
@@ -9,6 +10,7 @@ WHERE deleted_at IS NULL
 GROUP BY account_id, day_moscow
 ORDER BY account_id, day_moscow;
 
+-- name: consultation_requests_completed
 SELECT
     account_id,
     (completed_at AT TIME ZONE 'Europe/Moscow')::date AS day_moscow,
@@ -20,6 +22,7 @@ WHERE deleted_at IS NULL
 GROUP BY account_id, day_moscow
 ORDER BY account_id, day_moscow;
 
+-- name: certificate_records_by_status
 -- Наблюдавшиеся записи сертификатов по record_kind и состоянию. Остаток склада неизвестен.
 SELECT account_id, record_kind, status, count(*) AS certificate_records
 FROM dds.fact_certificate
@@ -28,6 +31,7 @@ WHERE deleted_at IS NULL
 GROUP BY account_id, record_kind, status
 ORDER BY account_id, record_kind, status;
 
+-- name: certificate_request_queue_rows
 -- Текущее состояние очереди. Каждая запись считается один раз.
 SELECT account_id, status, count(*) AS certificate_request_queue_rows
 FROM dds.fact_certificate_request
@@ -35,6 +39,7 @@ WHERE deleted_at IS NULL
 GROUP BY account_id, status
 ORDER BY account_id, status;
 
+-- name: csat_mean_rating
 -- Средняя оценка и размер выборки.
 SELECT
     account_id,
@@ -48,6 +53,7 @@ WHERE deleted_at IS NULL
 GROUP BY account_id, day_moscow
 ORDER BY account_id, day_moscow;
 
+-- name: messages_and_requests_by_conversation
 -- Сообщения и запросы приведены к гранулярности диалога до соединения.
 WITH message_counts AS (
     SELECT account_id, conversation_key, count(*) AS messages
@@ -71,6 +77,7 @@ LEFT JOIN request_counts USING (account_id, conversation_key)
 WHERE conversation.deleted_at IS NULL
 ORDER BY conversation.account_id, conversation.conversation_key;
 
+-- name: conversations_with_approved_label
 -- Проверка наличия согласованной метки через EXISTS сохраняет гранулярность.
 SELECT conversation.account_id, count(*) AS conversations_with_approved_label
 FROM dds.fact_conversation AS conversation
@@ -95,10 +102,12 @@ WHERE conversation.deleted_at IS NULL
 GROUP BY conversation.account_id
 ORDER BY conversation.account_id;
 
+-- name: actual_help
 -- Факт оказания помощи не измеряется этим DDS.
 SELECT NULL::bigint AS actual_help, 'неизвестно'::text AS availability;
 
 
+-- name: consultation_date_coverage
 -- Полнота дат — знаменатель включает неизвестные даты, без назначения их произвольному дню.
 SELECT account_id, count(*) AS all_active_scoped_requests,
     count(requested_at) AS known_requested_at,
@@ -106,6 +115,7 @@ SELECT account_id, count(*) AS all_active_scoped_requests,
     count(*) FILTER (WHERE state='completed' AND completed_at IS NULL) AS completed_missing_date
 FROM dds.fact_consultation_request WHERE deleted_at IS NULL GROUP BY account_id;
 
+-- name: followup_sent_date_coverage
 SELECT account_id, count(*) AS active_sent_or_answered_followups,
     count(sent_at) AS known_sent_at,
     count(*) FILTER (WHERE sent_at IS NULL) AS missing_sent_at

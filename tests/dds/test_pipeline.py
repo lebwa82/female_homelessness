@@ -264,6 +264,13 @@ async def test_reader_projection_publication_incremental_and_full_deletion(datab
     from analytics.dds.source import Scope
 
     await database.execute(Path(__file__).with_name("source_fixture.sql").read_text())
+    # Keep exactly one message inside the overlap window, regardless of the calendar date.
+    await database.execute(
+        "UPDATE public.messages SET "
+        "created_at=(transaction_timestamp() AT TIME ZONE 'UTC') - interval '7 days', "
+        "updated_at=(transaction_timestamp() AT TIME ZONE 'UTC') "
+        "- CASE WHEN id=1 THEN interval '0 days' ELSE interval '7 days' END"
+    )
     await migrate(database)
     sc = Scope(3, (5,), (8,), ("approved",))
     first = await run_once(database, database, sc, KEY)
