@@ -694,6 +694,7 @@ class ConversationService:
                 pending_offer=pending_offer,
                 workflow_value=incoming.text,
                 need=record.need,
+                prior_psychologist_request=record.prior_psychologist_request,
             )
             assessment = model_risk_assessment(policy_context)
             await self.store.record_risk(record, assessment)
@@ -1082,7 +1083,17 @@ class ConversationService:
                 state=ConversationState.DISCOVERING_NEED.value,
             )
             return self._render_resolved_turn(decision)
-        if decision.effect is PolicyEffect.START_PSYCHOLOGIST_REQUEST:
+        if decision.effect is PolicyEffect.REPEAT_PSYCHOLOGIST_REQUEST and self.scenario_flow:
+            # Same business event as the "want to talk to a psychologist" button
+            # on s34, without showing the description again.
+            key = await self.scenario_flow.event(
+                record, "consultation_requested", request_key, aid_id=PSYCHOLOGIST_AID_ID,
+            )
+            return await self.scenario_flow.show(
+                record, "s34b", aid_id=PSYCHOLOGIST_AID_ID, request_key=key,
+            )
+        if decision.effect in {PolicyEffect.START_PSYCHOLOGIST_REQUEST,
+                               PolicyEffect.REPEAT_PSYCHOLOGIST_REQUEST}:
             if self.scenario_flow:
                 return await self.scenario_flow.show(record, "s34")
             await self.store.update(

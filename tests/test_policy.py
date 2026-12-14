@@ -26,6 +26,7 @@ def context(
     safety_status: DiagnosticStatus = DiagnosticStatus.COMPLETED,
     support_status: DiagnosticStatus = DiagnosticStatus.COMPLETED,
     pending_offer: SupportOffer | None = None,
+    prior_psychologist_request: bool = False,
 ) -> PolicyContext:
     return PolicyContext(
         state=state.value,
@@ -34,6 +35,7 @@ def context(
         safety=safety or SafetyDiagnostic(level=RiskLevel.NONE),
         support=support or SupportDiagnostic(intent=SupportIntent.OPEN_CONVERSATION, draft_text="Я рядом."),
         pending_offer=pending_offer,
+        prior_psychologist_request=prior_psychologist_request,
     )
 
 
@@ -228,3 +230,33 @@ def test_pending_psychologist_offer_uses_model_intent() -> None:
     )
 
     assert decision.choice_set is ChoiceSet.PSYCHOLOGIST_INTEREST
+
+
+def _psychologist_request_context(*, prior: bool) -> PolicyContext:
+    return context(
+        support=SupportDiagnostic(intent=SupportIntent.PSYCHOLOGIST_REQUEST, draft_text="x"),
+        prior_psychologist_request=prior,
+    )
+
+
+def test_first_psychologist_request_still_shows_the_offer_screen() -> None:
+    decision = resolve_turn(_psychologist_request_context(prior=False))
+
+    assert decision.effect is PolicyEffect.START_PSYCHOLOGIST_REQUEST
+
+
+def test_returning_psychologist_request_skips_the_description_and_creates_the_request() -> None:
+    decision = resolve_turn(_psychologist_request_context(prior=True))
+
+    assert decision.effect is PolicyEffect.REPEAT_PSYCHOLOGIST_REQUEST
+
+
+def test_prior_request_does_not_change_other_intents() -> None:
+    decision = resolve_turn(
+        context(
+            support=SupportDiagnostic(intent=SupportIntent.PSYCHOLOGIST_CONSIDERING, draft_text="x"),
+            prior_psychologist_request=True,
+        )
+    )
+
+    assert decision.effect is not PolicyEffect.REPEAT_PSYCHOLOGIST_REQUEST
