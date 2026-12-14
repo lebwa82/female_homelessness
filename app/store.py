@@ -49,6 +49,7 @@ class ConversationRecord:
     version: int = 0
     navigation: dict[str, Any] = field(default_factory=dict)
     scenario: dict[str, Any] = field(default_factory=dict)
+    prior_psychologist_request: bool = False
 
 
 @dataclass

@@ -1006,6 +1006,7 @@ def _seed_conversation(
         context_epoch=_epoch(attributes.get("context_epoch")),
         navigation=attributes.get("workflow_navigation") or {},
         scenario=attributes.get("scenario") or {},
+        prior_psychologist_request=_has_psychologist_request(attributes),
     )
     store = InMemoryConversationStore(
         conversations={event.contact_id: record}, certificate_claim=certificate_claim,
@@ -1014,6 +1015,19 @@ def _seed_conversation(
     for role, content in _history_after_epoch(messages, record.context_epoch, event.message_id):
         store.messages.append((record.id, role, content, {"context_epoch": record.context_epoch}))
     return _SeededConversation(incoming=incoming, store=store, record=record)
+
+
+def _has_psychologist_request(attributes: dict[str, Any]) -> bool:
+    """True if this conversation already has a requested or completed psychologist request."""
+    requests = attributes.get("scenario_requests")
+    if not isinstance(requests, dict):
+        return False
+    return any(
+        isinstance(item, dict)
+        and item.get("aid_id") == "psychologist_3_sessions"
+        and item.get("state") in {"requested", "completed"}
+        for item in requests.values()
+    )
 
 
 def _custom_attributes(conversation: dict[str, Any]) -> dict[str, Any]:

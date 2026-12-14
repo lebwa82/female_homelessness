@@ -229,6 +229,7 @@ class PolicyEffect(str, Enum):
     START_NEED_DISCOVERY = "start_need_discovery"
     OFFER_AID = "offer_aid"
     START_PSYCHOLOGIST_REQUEST = "start_psychologist_request"
+    REPEAT_PSYCHOLOGIST_REQUEST = "repeat_psychologist_request"
     HUMAN_HANDOFF = "human_handoff"
     SAFETY_ESCALATION = "safety_escalation"
     CAPTURE_LOCATION = "capture_location"
@@ -282,6 +283,8 @@ class PolicyContext(BaseModel):
     pending_offer: SupportOffer | None = None
     workflow_value: str = ""
     need: str | None = None
+    # True when this conversation already holds a psychologist request.
+    prior_psychologist_request: bool = False
 
 
 class CertificateAttachment(BaseModel):

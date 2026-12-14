@@ -140,6 +140,17 @@ def resolve_turn(context: PolicyContext) -> ResolvedTurn:
     assert support is not None
     if context.state in _FINITE_WORKFLOW_STATES:
         return resolve_workflow_turn(context)
+    if support.intent is SupportIntent.PSYCHOLOGIST_REQUEST and context.prior_psychologist_request:
+        # A returning client already knows what the psychologist offer is:
+        # skip the description and hand the request to staff directly.
+        return _finalize_turn(
+            context,
+            ResolvedTurn(
+                text=CONTACT_PROMPT,
+                choice_set=ChoiceSet.CONTACT_METHODS,
+                effect=PolicyEffect.REPEAT_PSYCHOLOGIST_REQUEST,
+            ),
+        )
     if support.intent is SupportIntent.PSYCHOLOGIST_REQUEST:
         return _finalize_turn(
             context,
