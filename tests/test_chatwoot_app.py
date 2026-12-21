@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass, field
 from time import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -226,3 +227,19 @@ async def test_shutdown_drains_inflight_work():
     await webhook.shutdown(None)
     assert finished.is_set()
     assert not webhook._inflight
+
+
+
+@pytest.mark.asyncio
+async def test_handoff_confirmation_requires_authenticated_telegram_callback():
+    delivery, queue = AsyncMock(), AsyncMock()
+    webhook = AgentBotWebhook(RecordingService(), route_secret="route", signature_secret="key",
+                              event_queue=queue, telegram_handoff=delivery)
+    payload = dict(_payload(), conversation={"id": 23, "channel": "Channel::Telegram"},
+                   content_attributes={"nevidimy_telegram_callback_data": "human",
+                                       "nevidimy_handoff_update_id": 101})
+    assert (await webhook.handle(_signed_request(payload, secret="wrong"))).status == 401
+    delivery.confirm.assert_not_awaited()
+    assert (await webhook.handle(_signed_request(payload, secret="key"))).status == 204
+    delivery.confirm.assert_awaited_once_with(101, 23, 41)
+    queue.enqueue.assert_awaited_once()

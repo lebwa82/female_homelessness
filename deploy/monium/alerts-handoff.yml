@@ -1,0 +1,20 @@
+groups:
+  - name: nevidimy-handoff
+    rules:
+      - alert: NevidimyHandoffMonitorStale
+        expr: |
+          time() - nevidimy_monitor_last_success_timestamp_seconds{cluster="production",service="nevidimy",job="agent-bot"} > 180
+          or absent_over_time(nevidimy_monitor_last_success_timestamp_seconds{cluster="production",service="nevidimy",job="agent-bot"}[3m])
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Нет свежей успешной проверки передач. Проверить доступ к Chatwoot.'
+
+      - alert: NevidimyHandoffOverdue
+        expr: |
+          nevidimy_handoff_overdue{cluster="production",service="nevidimy",job="agent-bot"} > 0
+          and on (cluster, service, job, instance)
+          (time() - nevidimy_monitor_last_success_timestamp_seconds{cluster="production",service="nevidimy",job="agent-bot"} <= 180)
+        labels: {severity: critical}
+        annotations:
+          summary: 'Просроченных передач специалистке — {{ $value }}. Откройте очередь в Chatwoot.'

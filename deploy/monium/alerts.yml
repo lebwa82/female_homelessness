@@ -1,0 +1,57 @@
+groups:
+  - name: nevidimy-production
+    rules:
+      - alert: NevidimyScrapeFailed
+        expr: up{cluster="production",service="nevidimy",job=~"node|agent-bot"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Сбор метрик не проходит ({{ $labels.job }})'
+
+      - alert: NevidimyTelemetryMissing
+        expr: |
+          absent_over_time(up{cluster="production",service="nevidimy",job="node"}[3m])
+          or absent_over_time(up{cluster="production",service="nevidimy",job="agent-bot"}[3m])
+        labels: {severity: critical}
+        annotations:
+          summary: 'Нет данных {{ $labels.job }} за 3 минуты. Проверить VM, агент и remote_write.'
+
+      - alert: NevidimyMemoryLow
+        expr: |
+          node_memory_MemAvailable_bytes{cluster="production",service="nevidimy",job="node"}
+          / node_memory_MemTotal_bytes{cluster="production",service="nevidimy",job="node"} < 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Доступно менее 10% памяти VM'
+
+      - alert: NevidimyRootDiskLow
+        expr: |
+          node_filesystem_avail_bytes{cluster="production",service="nevidimy",job="node",mountpoint="/"}
+          / node_filesystem_size_bytes{cluster="production",service="nevidimy",job="node",mountpoint="/"} < 0.15
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: 'На корневом разделе VM доступно менее 15% места'
+
+      - alert: NevidimyQueueUnavailable
+        expr: |
+          nevidimy_monitor_queue_healthy{cluster="production",service="nevidimy",job="agent-bot"} == 0
+          or absent_over_time(nevidimy_monitor_queue_healthy{cluster="production",service="nevidimy",job="agent-bot"}[3m])
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Проверка очереди не проходит или нет метрики'
+
+      - alert: NevidimyQueueDelayed
+        expr: nevidimy_monitor_oldest_event_seconds{cluster="production",service="nevidimy",job="agent-bot"} > 60
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Старейшее событие в очереди ждёт больше минуты'
+
+      - alert: NevidimyProcessingErrors
+        expr: sum(increase(nevidimy_event_processing_duration_seconds_count{cluster="production",service="nevidimy",job="agent-bot",outcome="error"}[10m])) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: 'Не менее трёх ошибок обработки за 10 минут по оценке increase'

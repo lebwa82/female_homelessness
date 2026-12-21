@@ -34,6 +34,7 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 POLL_TIMEOUT = 30
+HANDOFF_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 
 class ChatwootUnavailable(RuntimeError):
@@ -65,9 +66,18 @@ class Ingress:
         )
         # Internal transport metadata, never callback data or user-visible text.
         # Overwrite any untrusted extra field on the source Telegram object.
-        payload["nevidimy_received_at_ms"] = (
+        received_at_ms = (
             self._received_at_ms if self._received_at_ms is not None else time.time_ns() // 1_000_000
         )
+        payload["nevidimy_received_at_ms"] = received_at_ms
+        if (settings.chatwoot_handoff_sla_enabled and update.callback_query
+                and update.callback_query.data == "human"):
+            # HTTP success confirms enqueueing only. The backend clears the
+            # pending update after delivery. Retries keep the original deadline.
+            key = f"{self.prefix}:handoff-delivery"
+            received_at = received_at_ms / 1000
+            await self.redis.zadd(key, {str(update.update_id): received_at}, nx=True)
+            await self.redis.zremrangebyscore(key, "-inf", received_at - HANDOFF_RETENTION_SECONDS)
         async with self.http.post(
             f"{self.base_url}/webhooks/telegram/{self.bot.token}",
             json={"telegram": payload},

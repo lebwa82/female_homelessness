@@ -153,11 +153,13 @@ def returning_after_day(messages: tuple[dict, ...], message_id: int, now: dateti
 
 
 class ScenarioEffects:
-    def __init__(self, api, queues, *, clock=None, can_route=lambda _: True, human_reminders=None):
+    def __init__(self, api, queues, *, clock=None, can_route=lambda _: True,
+                 human_reminders=None, handoff_sla=None):
         self.api, self.queues = api, queues
         self.clock = clock or (lambda: datetime.now(UTC))
         self.can_route = can_route
         self.human_reminders = human_reminders
+        self.handoff_sla = handoff_sla
 
     async def apply(self, conversation_id: int, message_id: int, actions: list) -> None:
         for _, kind, _, payload in actions:
@@ -226,10 +228,12 @@ class ScenarioEffects:
                         event_key=f"scenario-alert:{key}",
                     )
                 else:
-                    await self.queues.route(
+                    selected = await self.queues.route(
                         await self.api.get_conversation(conversation_id), history, message_id,
                         can_route=self.can_route,
                     )
+                    if event_kind == "human_message" and selected and self.handoff_sla:
+                        await self.handoff_sla.start(conversation_id, now, message_id)
             receipts[key] = event_kind
             changes = {"scenario_event_receipts": receipts}
             if payload.get("screen") == "s7":

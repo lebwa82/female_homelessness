@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     chatwoot_read_token: str = ""
     chatwoot_bot_token: str = ""
     chatwoot_fast_buttons: bool = False
+    chatwoot_handoff_sla_enabled: bool = False
+    chatwoot_monitor_telegram_id: int = Field(default=0, ge=0)
     chatwoot_webhook_secret: str = ""
     chatwoot_webhook_hmac_secret: str = ""
     chatwoot_duty_team_id: int = Field(default=0, ge=0)

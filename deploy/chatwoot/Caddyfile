@@ -4,5 +4,6 @@
 }
 
 {$AGENT_HOSTNAME} {
+    respond /metrics 404
     reverse_proxy agent-bot:8080
 }
