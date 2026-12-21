@@ -1,0 +1,11 @@
+groups:
+  - name: nevidimy-delivery
+    rules:
+      - alert: NevidimyTelegramHandoffUnconfirmed
+        expr: |
+          nevidimy_monitor_handoff_unconfirmed{cluster="production",service="nevidimy",job="agent-bot"} > 0
+          or nevidimy_monitor_delivery_missed_5m{cluster="production",service="nevidimy",job="agent-bot"} > 0
+          or absent_over_time(nevidimy_monitor_handoff_unconfirmed{cluster="production",service="nevidimy",job="agent-bot"}[3m])
+        labels: {severity: critical, component: transport}
+        annotations:
+          summary: 'Chatwoot не подтвердил вызов за 60 с, есть недавнее опоздание или пропала метрика. Проверить доставку и webhook.'

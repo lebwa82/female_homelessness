@@ -1,0 +1,51 @@
+name: nevidimy-monium
+
+services:
+  monium-node:
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [metrics]
+    command:
+      - --collector.disable-defaults
+      - --collector.meminfo
+      - --collector.filesystem
+      - --web.disable-exporter-metrics
+    volumes:
+      # statfs on a bind mount measures the backing filesystem on the VM.
+      - type: bind
+        source: /var/lib/nevidimy-monium/root-probe
+        target: /vm-root
+        read_only: true
+        bind:
+          create_host_path: false
+
+  monium-agent:
+    image: quay.io/prometheus/prometheus:v3.13.7
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [metrics, chatwoot]
+    command:
+      - --agent
+      - --config.file=/etc/prometheus/collector.yml
+      - --storage.agent.path=/prometheus
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - wal:/prometheus
+      - /etc/nevidimy-monium/collector.yml:/etc/prometheus/collector.yml:ro
+      - /etc/nevidimy-monium/write.key:/run/secrets/write.key:ro
+      - ${INTERNAL_TLS_DIR:?Set INTERNAL_TLS_DIR}/ca.crt:/run/tls/ca.crt:ro
+
+volumes:
+  wal:
+
+networks:
+  metrics:
+    internal: true
+  chatwoot:
+    external: true
+    name: ${CHATWOOT_NETWORK:?Set the deployed Compose network name}

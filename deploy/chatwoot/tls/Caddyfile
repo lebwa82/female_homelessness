@@ -8,6 +8,7 @@
 }
 
 {$AGENT_HOSTNAME} {
+    respond /metrics 404
     reverse_proxy https://agent-bot:8080 {
         transport http {
             tls_trust_pool file /run/tls/ca.crt

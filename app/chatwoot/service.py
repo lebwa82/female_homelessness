@@ -32,6 +32,7 @@ from app.chatwoot.fast_buttons import (
     no_external_effect,
 )
 from app.chatwoot.followups import HumanReminderIndex
+from app.chatwoot.handoff_sla import HandoffSla
 from app.chatwoot.queues import QueueCoordinator
 from app.chatwoot.routing import QueueRouter
 from app.chatwoot.scenario_effects import (
@@ -155,14 +156,17 @@ class ChatwootAgentService:
         certificate_mark_delivered: Callable[[int], Awaitable[None]] | None = None,
         certificate_mark_delivery_failed: Callable[[int], Awaitable[None]] | None = None,
         human_reminders: HumanReminderIndex | None = None,
+        handoff_sla: HandoffSla | None = None,
     ) -> None:
         self._api = api
         self._gateway = gateway or YandexAgentGateway()
         self._duty_team_id = duty_team_id
         self._queues = QueueCoordinator(api, duty_team_id, queue_router)
         self._human_reminders = human_reminders
+        self._handoff_sla = handoff_sla
         self._scenario_effects = ScenarioEffects(
             api, self._queues, can_route=_bot_owns, human_reminders=human_reminders,
+            handoff_sla=handoff_sla,
         )
         self._locks: dict[int, asyncio.Lock] = {}
         self._certificate_claim = certificate_claim
@@ -865,6 +869,10 @@ class ChatwootAgentService:
         if selected is None:
             await self._sync_owner(event.conversation_id)
             return False
+        if self._handoff_sla and event.content != "human":
+            await self._handoff_sla.start(
+                event.conversation_id, self._scenario_effects.clock(), event.message_id,
+            )
         if certificate_handoff:
             item = get_aid_item(review["aid_id"])
             if item is not None:

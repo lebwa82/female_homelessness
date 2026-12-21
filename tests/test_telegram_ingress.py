@@ -1,4 +1,8 @@
+import json
+import shutil
+import subprocess
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,20 +12,21 @@ from aiogram.methods import AnswerCallbackQuery
 from aiogram.types import Update
 
 from app.chatwoot.telegram_ingress import ChatwootUnavailable, Ingress, error_kinds, keep_lease
+from app.config import settings
 from deploy.chatwoot import activate
 
 
-def update(number=101, *, callback=False):
+def update(number=101, *, callback=False, data="back"):
     sender = {"id": 9001, "is_bot": False, "first_name": "Test"}
     message = {"message_id": 7, "from": sender, "chat": {"id": 9001, "type": "private"},
                "date": 1788742800, "text": "/system_info"}
     payload = {"update_id": number}
     if callback:
         message["reply_markup"] = {"inline_keyboard": [[{
-            "text": "Назад", "callback_data": "back",
+            "text": "Назад", "callback_data": data,
         }]]}
         payload["callback_query"] = {"id": "test-click", "from": sender,
-                                     "chat_instance": "test", "message": message, "data": "back"}
+                                     "chat_instance": "test", "message": message, "data": data}
     else:
         payload["message"] = message
     return Update.model_validate(payload)
@@ -36,6 +41,15 @@ class MemoryRedis:
 
     async def set(self, key, value):
         self.data[key] = value
+
+    async def zadd(self, key, mapping, *, nx):
+        assert nx
+        for member, score in mapping.items():
+            self.data.setdefault(key, {}).setdefault(member, score)
+
+    async def zremrangebyscore(self, key, lower, upper):
+        assert lower == "-inf"
+        self.data[key] = {k: v for k, v in self.data[key].items() if v > upper}
 
 
 class Http:
@@ -63,6 +77,59 @@ def setup(redis=None, *, callback=False):
                           get_updates=AsyncMock(return_value=[update(callback=callback)]))
     http = Http()
     return Ingress(bot, http, redis or MemoryRedis(), "http://chatwoot:3000"), bot, http
+
+
+async def test_handoff_keeps_first_receipt_through_timeout_and_restart(monkeypatch):
+    monkeypatch.setattr(settings, "chatwoot_handoff_sla_enabled", True)
+    redis = MemoryRedis()
+    key = "women-help:telegram-ingress:42:handoff-delivery"
+    now = 1_800_000_000
+    redis.data[key] = {"99": now - 8 * 86400, "100": now - 6 * 86400}
+    click = update(callback=True, data="human")
+    monkeypatch.setattr("app.chatwoot.telegram_ingress.time.time_ns", lambda: now * 10**9)
+    ingress, bot, http = setup(redis)
+    bot.get_updates.return_value = [click]
+    http.error = TimeoutError()
+    with pytest.raises(TimeoutError):
+        await ingress.poll_once()
+    expected = {"100": now - 6 * 86400, "101": now}
+    assert redis.data[key] == expected
+
+    now += 60
+    restarted, bot, _ = setup(redis)
+    bot.get_updates.return_value = [click]
+    await restarted.poll_once()
+    assert redis.data[key] == expected
+    assert redis.data[f"{restarted.prefix}:offset"] == 102
+
+
+@pytest.mark.parametrize(("enabled", "data"), [(False, "human"), (True, "back")])
+async def test_only_enabled_handoffs_record_delivery(monkeypatch, enabled, data):
+    monkeypatch.setattr(settings, "chatwoot_handoff_sla_enabled", enabled)
+    ingress, bot, _ = setup(callback=True)
+    bot.get_updates.return_value = [update(callback=True, data=data)]
+    await ingress.poll_once()
+    assert f"{ingress.prefix}:handoff-delivery" not in ingress.redis.data
+
+
+def test_native_callback_includes_only_integer_handoff_update_id():
+    ruby = shutil.which("ruby")
+    if not ruby:
+        pytest.skip("Ruby is required for native callback parsing")
+    cases = [("human", 101), ("human", "101"), ("back", 101)]
+    fixtures = [
+        {"bot_name": "nevidima_bot", "params": {"update_id": number,
+                                               "callback_query": {"data": data}}}
+        for data, number in cases
+    ]
+    result = subprocess.run(
+        [ruby, str(Path(__file__).with_name("timeweb_telegram_callback_probe.rb"))],
+        input=json.dumps(fixtures), capture_output=True, text=True, check=True, timeout=15,
+    )
+    human, malformed, other = [row["content_attributes"] for row in json.loads(result.stdout)]
+    field = "nevidimy_handoff_update_id"
+    assert human[field] == 101
+    assert field not in malformed and field not in other
 
 
 async def test_prepare_preserves_pending_updates():

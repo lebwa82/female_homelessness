@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from test_chatwoot_service import FakeChatwoot, StubGateway, event, ordinary_evaluation
@@ -311,10 +312,12 @@ async def prompted_handoff(monkeypatch):
     service = ChatwootAgentService(
         api, gateway=StubGateway(ordinary_evaluation()), duty_team_id=9,
         human_reminders=HumanReminderIndex(ReminderRedis(), account_id=1),
+        handoff_sla=AsyncMock(),
     )
     opened = datetime(2026, 10, 3, 0, tzinfo=UTC)
     service._scenario_effects.clock = lambda: opened
     assert await service.process(event("human", 41))
+    service._handoff_sla.start.assert_not_awaited()
     return api, service, opened
 
 
@@ -368,6 +371,7 @@ async def test_handoff_records_direct_text_and_stops_reminder(prompted_handoff):
     api, service, opened = prompted_handoff
     message = "Можно задать вопрос?"
     assert await service.process(event(message, 101))
+    service._handoff_sla.start.assert_any_await(23, opened, 101)
     assert "Передала ваше сообщение" in api.replies[-1]["text"]
     assert any("Сообщение для специалиста" in note and message in note for note in api.notes)
     attributes = api.conversation["custom_attributes"]
@@ -678,3 +682,14 @@ def test_legacy_checkpoint_cannot_keep_newer_scenario():
                                        "scenario": {"screen": "s22"}}},
     ]}
     assert back_update(navigation, "back:2")["scenario"] == {}
+
+
+@pytest.mark.parametrize("status", ["sent", "failed"])
+async def test_staff_creation_does_not_clear_sla_before_status_recheck(prompted_handoff, status):
+    _, service, _ = prompted_handoff
+    staff = parse_staff_message({
+        "event": "message_created", "id": 42, "message_type": "outgoing", "status": status,
+        "sender": {"type": "user", "id": 4}, "conversation": {"id": 23}, "private": False,
+    })
+    await service.process(staff)
+    service._handoff_sla.discard.assert_not_awaited()

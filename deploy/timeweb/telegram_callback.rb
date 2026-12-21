@@ -5,6 +5,7 @@ module NevidimyTelegramCallback
   DATA_ATTRIBUTE = 'nevidimy_telegram_callback_data'.freeze
   FIRST_NAME_ATTRIBUTE = 'nevidimy_telegram_first_name'.freeze
   RECEIVED_AT_ATTRIBUTE = 'nevidimy_received_at_ms'.freeze
+  HANDOFF_UPDATE_ATTRIBUTE = 'nevidimy_handoff_update_id'.freeze
 
   private
 
@@ -33,6 +34,9 @@ module NevidimyTelegramCallback
     if nevidimy_callback?
       data = callback_query_data
       attributes = attributes.merge(DATA_ATTRIBUTE => data)
+      if data == 'human' && params[:update_id].is_a?(Integer)
+        attributes[HANDOFF_UPDATE_ATTRIBUTE] = params[:update_id]
+      end
       if data == 'certificate:confirm' && (name = telegram_callback_first_name)
         attributes[FIRST_NAME_ATTRIBUTE] = name
       end

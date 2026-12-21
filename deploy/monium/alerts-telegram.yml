@@ -1,0 +1,11 @@
+groups:
+  - name: nevidimy-telegram
+    rules:
+      - alert: NevidimyTelegramUnavailable
+        expr: |
+          nevidimy_monitor_telegram_healthy{cluster="production",service="nevidimy",job="agent-bot"} == 0
+          or absent_over_time(nevidimy_monitor_telegram_healthy{cluster="production",service="nevidimy",job="agent-bot"}[3m])
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Проверка Telegram не проходит или нет метрики'

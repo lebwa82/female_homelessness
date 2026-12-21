@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from aiohttp import web
 
 from app.chatwoot.contracts import (
+    IncomingChatwootMessage,
     parse_conversation_changed,
     parse_message_created,
     parse_message_delivery_changed,
@@ -37,11 +38,13 @@ class AgentBotWebhook:
         route_secret: str,
         signature_secret: str = "",
         event_queue=None,
+        telegram_handoff=None,
     ) -> None:
         self._service = service
         self._route_secret = route_secret
         self._signature_secret = signature_secret
         self._event_queue = event_queue
+        self._telegram_handoff = telegram_handoff
         self._deliveries: OrderedDict[str, None] = OrderedDict()
         self._inflight: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -84,6 +87,16 @@ class AgentBotWebhook:
 
         if self._event_queue is not None:
             try:
+                if (self._telegram_handoff and verified_signature
+                        and isinstance(event, IncomingChatwootMessage) and event.content == "human"):
+                    attributes = payload.get("content_attributes")
+                    channel = payload["conversation"].get("channel", payload["inbox"].get("channel_type"))
+                    if (channel == "Channel::Telegram" and isinstance(attributes, dict)
+                            and attributes.get("nevidimy_telegram_callback_data") == "human"):
+                        await self._telegram_handoff.confirm(
+                            attributes.get("nevidimy_handoff_update_id"),
+                            event.conversation_id, event.message_id,
+                        )
                 await self._event_queue.enqueue(event)
             except Exception as error:  # noqa: BLE001 - sender must retry; never acknowledge lost work
                 logger.error("chatwoot enqueue failed: type=%s", type(error).__name__)
@@ -144,12 +157,14 @@ def create_application(
     route_secret: str,
     signature_secret: str = "",
     event_queue=None,
+    telegram_handoff=None,
 ) -> web.Application:
     webhook = AgentBotWebhook(
         service,
         route_secret=route_secret,
         signature_secret=signature_secret,
         event_queue=event_queue,
+        telegram_handoff=telegram_handoff,
     )
     webhook_path = f"/webhooks/chatwoot/agent/{route_secret}"
 

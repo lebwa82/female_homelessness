@@ -1,0 +1,11 @@
+# Only for a dedicated workspace. Replace the channel name before uploading.
+route:
+  receiver: nevidimy
+  group_by: [alertname, job]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: nevidimy
+    yandex_monitoring_configs:
+      - channel_names: ['REPLACE_WITH_MONIUM_CHANNEL_NAME']
