@@ -13,7 +13,7 @@ DUE = FRIDAY + timedelta(minutes=10)
 @pytest.mark.parametrize("start", ["11 09:59", "11 20:00", "12 14:00", "13 12:00"])
 async def test_off_shift_only_acknowledges_delivery(start):
     stamp = datetime.fromisoformat("2026-12-" + start + "+03:00")
-    sla = HandoffSla(AsyncMock(), AsyncMock(), account_id=3)
+    sla = HandoffSla(AsyncMock(), AsyncMock(), account_id=3, coordinator_id=77)
     delivery = TelegramHandoff(sla, 7)
     pipe = MagicMock(execute=AsyncMock())
     sla.redis.pipeline = MagicMock(return_value=nullcontext(pipe))
@@ -28,27 +28,30 @@ async def test_weekend_preserves_deadline_and_repeat_does_not_reset_it():
     index, api = MemoryIndex(), AsyncMock()
     api.get_messages.return_value = []
     api.get_conversation.return_value = {}
-    sla = HandoffSla(index, api, account_id=3)
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
     start = FRIDAY.replace(hour=19, minute=55)
     monday = FRIDAY + timedelta(days=3)
     due = monday + timedelta(minutes=5)
     assert handoff_deadline(start) == due
     await sla.start(1, start, 20)
     assert await sla.check(FRIDAY + timedelta(days=1)) == 0
-    sla = HandoffSla(index, api, account_id=3)
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
     await sla.start(1, monday, 21)
     assert await sla.counts(monday) == (1, 0)
     assert await sla.check(due - timedelta(seconds=1)) == 0
     assert await sla.check(due) == 1
-    api.get_messages.assert_awaited_once_with(1, after_id=20)
+    assert api.get_messages.await_count == 2
+    api.get_messages.assert_awaited_with(1, after_id=20)
 
 
 async def test_closing_boundary_is_quiet_and_weekend_reply_cancels_alert():
-    sla = HandoffSla(MemoryIndex(), AsyncMock(), account_id=3)
+    sla = HandoffSla(MemoryIndex(), AsyncMock(), account_id=3, coordinator_id=77)
     end = FRIDAY.replace(hour=20)
     await sla.start(1, end - timedelta(minutes=10), 20)
     assert await sla.check(end) == 0
-    await sla.discard(1, 21)
+    sla.client.get_messages.return_value = [
+        {"id": 21, "message_type": 1, "sender": {"type": "user", "id": 7}},
+    ]
     assert await sla.check(FRIDAY + timedelta(days=3)) == 0
     sla.client.add_private_note.assert_not_awaited()
 
@@ -141,19 +144,18 @@ async def test_handoff_restart_and_history_reconciliation():
         {**reply, "status": "failed"},
     ]
     api.get_messages.return_value = history
-    sla = HandoffSla(index, api, account_id=3)
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
     await sla.start(1, FRIDAY, 40)
-    await sla.start(1, DUE, 41)
-    await sla.discard(1, 39)
+    await sla.start(1, FRIDAY, 40)
     assert await sla.counts(FRIDAY) == (1, 0)
     assert await sla.check(DUE - timedelta(seconds=1)) == 0
     api.get_messages.assert_not_awaited()
     assert await sla.check(DUE) == 1
     api.get_messages.assert_awaited_once_with(1, after_id=40)
     note = api.add_private_note.await_args
-    assert "mention://team/8/queue" in note.args[1]
+    assert "mention://user/77/staff" in note.args[1]
     history.append({"content_attributes": {"bot_event_key": note.kwargs["event_key"]}})
-    sla = HandoffSla(index, api, account_id=3)
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
     assert await sla.check(DUE) == 0
     assert await sla.counts(DUE) == (1, 1)
     history.append(reply)
@@ -161,7 +163,8 @@ async def test_handoff_restart_and_history_reconciliation():
     assert await sla.counts(DUE) == (0, 0)
     api.add_private_note.assert_awaited_once()
     await sla.start(1, DUE, 43)
-    await sla.discard(1, 44)
+    history.append({**reply, "id": 44})
+    assert await sla.check(DUE + timedelta(minutes=10)) == 0
     assert await sla.counts(DUE) == (0, 0)
 
 
@@ -172,7 +175,7 @@ async def test_failed_checks_are_retried_without_blocking_others():
         [],
     ]
     api.get_conversation.return_value = {}
-    sla = HandoffSla(index, api, account_id=1)
+    sla = HandoffSla(index, api, account_id=1, coordinator_id=77)
     await sla.start(1, FRIDAY, 10)
     await sla.start(2, FRIDAY, 11)
     with pytest.raises(RuntimeError, match="failed: 1"):
@@ -193,10 +196,55 @@ async def test_lost_note_ack_is_reconciled_before_retry():
         raise TimeoutError
 
     api.add_private_note.side_effect = lost_ack
-    sla = HandoffSla(index, api, account_id=1)
+    sla = HandoffSla(index, api, account_id=1, coordinator_id=77)
     await sla.start(1, FRIDAY, 10)
     with pytest.raises(RuntimeError):
         await sla.check(DUE)
     assert await sla.check(DUE) == 0
     assert await sla.counts(DUE) == (1, 1)
     api.add_private_note.assert_awaited_once()
+
+
+async def test_failed_reply_keeps_deadline_and_mentions_coordinator_without_team():
+    api = AsyncMock()
+    sla = HandoffSla(MemoryIndex(), api, account_id=3, coordinator_id=77)
+    await sla.start(1, FRIDAY, 10)
+    api.get_messages.return_value = [
+        {"id": 11, "message_type": 1, "sender": {"type": "user", "id": 7}, "status": "failed"},
+    ]
+    await sla.start(1, FRIDAY + timedelta(minutes=5), 12)
+    assert await sla.check(DUE) == 1
+    assert "mention://user/77/staff" in api.add_private_note.await_args.args[1]
+    api.get_conversation.assert_not_awaited()
+
+
+async def test_new_request_after_reply_gets_its_own_deadline():
+    api = AsyncMock()
+    sla = HandoffSla(MemoryIndex(), api, account_id=3, coordinator_id=77)
+    await sla.start(1, FRIDAY, 10)
+    api.get_messages.return_value = [
+        {"id": 11, "message_type": 1, "sender": {"type": "user", "id": 7}, "status": "sent"},
+    ]
+    await sla.start(1, FRIDAY + timedelta(minutes=5), 12)
+    assert await sla.check(DUE) == 0
+    assert await sla.check(DUE + timedelta(minutes=5)) == 1
+
+
+@pytest.mark.parametrize("missing", [
+    "chatwoot_monitor_telegram_id", "chatwoot_sla_coordinator_id", "chatwoot_webhook_hmac_secret",
+])
+def test_sla_requires_complete_backend_configuration(missing):
+    from app.config import Settings
+
+    config = Settings(
+        _env_file=None, chatwoot_base_url="https://example.org", chatwoot_account_id=3,
+        chatwoot_read_token="read", chatwoot_bot_token="bot", chatwoot_webhook_secret="x" * 32,
+        chatwoot_duty_team_id=8, chatwoot_handoff_sla_enabled=True,
+        chatwoot_monitor_telegram_id=7, chatwoot_sla_coordinator_id=77,
+        chatwoot_webhook_hmac_secret="secret",
+    )
+    assert config.chatwoot_configuration_error() is None
+    setattr(config, missing, " " if missing.endswith("secret") else 0)
+    assert missing.upper() in config.chatwoot_configuration_error()
+    config.chatwoot_handoff_sla_enabled = False
+    assert config.chatwoot_configuration_error() is None

@@ -682,3 +682,14 @@ def test_legacy_checkpoint_cannot_keep_newer_scenario():
                                        "scenario": {"screen": "s22"}}},
     ]}
     assert back_update(navigation, "back:2")["scenario"] == {}
+
+
+@pytest.mark.parametrize("status", ["sent", "failed"])
+async def test_staff_creation_does_not_clear_sla_before_status_recheck(prompted_handoff, status):
+    _, service, _ = prompted_handoff
+    staff = parse_staff_message({
+        "event": "message_created", "id": 42, "message_type": "outgoing", "status": status,
+        "sender": {"type": "user", "id": 4}, "conversation": {"id": 23}, "private": False,
+    })
+    await service.process(staff)
+    service._handoff_sla.discard.assert_not_awaited()

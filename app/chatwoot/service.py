@@ -690,11 +690,6 @@ class ChatwootAgentService:
         return conversation
 
     async def _staff_message(self, event: StaffMessage) -> None:
-        if self._handoff_sla and not (
-            event.consultation_schedule or event.certificate_recipient_approval
-            or event.return_to_bot or event.consultation_completed or event.consultation_aid_id
-        ):
-            await self._handoff_sla.discard(event.conversation_id, event.message_id)
         if event.consultation_schedule:
             # DEPRECATED compatibility: only old scheduling/cancellation commands.
             await self._scenario_effects.plan_consultation(event)

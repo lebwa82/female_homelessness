@@ -34,7 +34,7 @@ class Monitor:
             self.unconfirmed = gauge("monitor_handoff_unconfirmed",
                                      "Telegram handoffs without Chatwoot confirmation after 60s.")
         if sla:
-            self.pending = gauge("handoff_pending", "Awaiting staff, including overdue.")
+            self.pending = gauge("handoff_pending", "Handoff timers awaiting reconciliation, including overdue.")
             self.overdue = gauge("handoff_overdue", "Overdue handoffs requiring attention during the duty shift.")
             self.success = gauge("monitor_last_success_timestamp_seconds",
                                  "Time of last successful handoff sweep.")

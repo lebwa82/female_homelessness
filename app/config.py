@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     chatwoot_bot_token: str = ""
     chatwoot_fast_buttons: bool = False
     chatwoot_handoff_sla_enabled: bool = False
+    chatwoot_sla_coordinator_id: int = Field(default=0, ge=0)
     chatwoot_monitor_telegram_id: int = Field(default=0, ge=0)
     chatwoot_webhook_secret: str = ""
     chatwoot_webhook_hmac_secret: str = ""
@@ -152,6 +153,12 @@ class Settings(BaseSettings):
             "CHATWOOT_WEBHOOK_SECRET": self.chatwoot_webhook_secret,
             "CHATWOOT_DUTY_TEAM_ID": self.chatwoot_duty_team_id,
         }
+        if self.chatwoot_handoff_sla_enabled:
+            required.update({
+                "CHATWOOT_MONITOR_TELEGRAM_ID": self.chatwoot_monitor_telegram_id,
+                "CHATWOOT_SLA_COORDINATOR_ID": self.chatwoot_sla_coordinator_id,
+                "CHATWOOT_WEBHOOK_HMAC_SECRET": self.chatwoot_webhook_hmac_secret.strip(),
+            })
         missing = [name for name, value in required.items() if not value]
         if missing:
             return f"missing Chatwoot configuration: {', '.join(missing)}"

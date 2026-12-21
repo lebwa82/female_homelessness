@@ -58,8 +58,13 @@ def main() -> None:
     redis = Redis.from_url(settings.telegram_ingress_redis_url, decode_responses=True,
                            socket_timeout=5, socket_connect_timeout=5)
     human_reminders = HumanReminderIndex(redis, account_id=settings.chatwoot_account_id)
-    sla = (HandoffSla(redis, client, account_id=settings.chatwoot_account_id)
-           if settings.chatwoot_handoff_sla_enabled else None)
+    sla = delivery = None
+    if settings.chatwoot_handoff_sla_enabled:
+        sla = HandoffSla(
+            redis, client, account_id=settings.chatwoot_account_id,
+            coordinator_id=settings.chatwoot_sla_coordinator_id,
+        )
+        delivery = TelegramHandoff(sla, settings.chatwoot_monitor_telegram_id)
     service = ChatwootAgentService(
         client,
         handoff_sla=sla,
@@ -77,11 +82,6 @@ def main() -> None:
     )
     event_queue = DurableEventQueue(redis, service,
                                    namespace=f"women-help:chatwoot-events:{settings.chatwoot_account_id}")
-    delivery = None
-    if sla and settings.chatwoot_monitor_telegram_id:
-        if not settings.chatwoot_webhook_hmac_secret:
-            raise SystemExit("Telegram handoff monitoring requires signed Chatwoot events")
-        delivery = TelegramHandoff(sla, settings.chatwoot_monitor_telegram_id)
     application = create_application(
         service,
         telegram_handoff=delivery,

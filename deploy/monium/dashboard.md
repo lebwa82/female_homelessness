@@ -20,7 +20,7 @@
 | Доставка в Chatwoot за 60 с, % за сутки | `100 * (1 - nevidimy_monitor_delivery_missed_24h{service="nevidimy",cluster="production",job="agent-bot"} / (nevidimy_monitor_delivery_due_24h{service="nevidimy",cluster="production",job="agent-bot"} > 0))` |
 | Срок доставки истёк без подтверждения, сейчас | `nevidimy_monitor_handoff_unconfirmed{service="nevidimy",cluster="production",job="agent-bot"}` |
 | Нарушения доставки за сутки | `nevidimy_monitor_delivery_missed_24h{service="nevidimy",cluster="production",job="agent-bot"}` |
-| Ожидают специалистку, включая просроченные² | `nevidimy_handoff_pending{cluster="production",service="nevidimy",job="agent-bot"}` |
+| Таймеры до сверки истории, включая просроченные² | `nevidimy_handoff_pending{cluster="production",service="nevidimy",job="agent-bot"}` |
 | Просроченные передачи² | `nevidimy_handoff_overdue{cluster="production",service="nevidimy",job="agent-bot"}` |
 | Возраст последней успешной проверки передач, с² | `time() - nevidimy_monitor_last_success_timestamp_seconds{cluster="production",service="nevidimy",job="agent-bot"}` |
 | Доступно RAM, % | `100 * node_memory_MemAvailable_bytes{cluster="production",service="nevidimy",job="node"} / node_memory_MemTotal_bytes{cluster="production",service="nevidimy",job="node"}` |

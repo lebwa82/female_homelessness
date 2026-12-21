@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.chatwoot.contracts import parse_staff_message
-from app.chatwoot.queues import team_id
 
 MSK = ZoneInfo("Europe/Moscow")
 
@@ -45,7 +44,8 @@ def _public_reply(message: dict, conversation_id: int, after: int) -> bool:
 
 
 class HandoffSla:
-    def __init__(self, redis, client, *, account_id: int):
+    def __init__(self, redis, client, *, account_id: int, coordinator_id: int):
+        self.coordinator_id = coordinator_id
         self.redis = redis
         self.client = client
         self.due = f"women-help:handoff-sla:{account_id}"
@@ -61,7 +61,14 @@ class HandoffSla:
         async with self._lock(conversation_id):
             previous = await self.redis.zscore(self.due, str(conversation_id))
             if previous is not None:
-                return
+                # A prior reply may have closed the previous request before its sweep.
+                first = int(await self.redis.hget(self.starts, str(conversation_id)))
+                if message_id <= first:
+                    return
+                messages = await self.client.get_messages(conversation_id, after_id=first)
+                if not any(m["id"] < message_id and _public_reply(m, conversation_id, first)
+                           for m in messages):
+                    return
             async with self.redis.pipeline() as pipe:
                 pipe.hset(self.starts, str(conversation_id), message_id)
                 pipe.zadd(self.due, {str(conversation_id): deadline.timestamp()})
@@ -72,12 +79,6 @@ class HandoffSla:
             pipe.hdel(self.starts, str(conversation_id))
             pipe.zrem(self.due, str(conversation_id))
             await pipe.execute()
-
-    async def discard(self, conversation_id: int, message_id: int) -> None:
-        async with self._lock(conversation_id):
-            first = await self.redis.hget(self.starts, str(conversation_id))
-            if first is not None and message_id > int(first):
-                await self._remove(conversation_id)
 
     async def counts(self, now: datetime) -> tuple[int, int]:
         """Return all outstanding handoffs and the overdue subset."""
@@ -110,6 +111,7 @@ class HandoffSla:
             return 0
         first = int(await self.redis.hget(self.starts, str(conversation_id)))
         messages = await self.client.get_messages(conversation_id, after_id=first)
+        # A created message may later fail delivery. Reconcile its current status here.
         if any(_public_reply(m, conversation_id, first) for m in messages):
             await self._remove(conversation_id)
             return 0
@@ -117,9 +119,7 @@ class HandoffSla:
         key = f"handoff-sla:{conversation_id}:{first}"
         if any((m.get("content_attributes") or {}).get("bot_event_key") == key for m in messages):
             return 0
-        conversation = await self.client.get_conversation(conversation_id)
-        team = team_id(conversation)
-        mention = f"[Команда](mention://team/{int(team)}/queue) " if team else ""
+        mention = f"[Координатор](mention://user/{self.coordinator_id}/staff) "
         await self.client.add_private_note(
             conversation_id,
             mention + "Прошло 10 рабочих минут без ответа специалистки. "
