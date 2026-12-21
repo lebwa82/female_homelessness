@@ -243,3 +243,30 @@ async def test_handoff_confirmation_requires_authenticated_telegram_callback():
     assert (await webhook.handle(_signed_request(payload, secret="key"))).status == 204
     delivery.confirm.assert_awaited_once_with(101, 23, 41)
     queue.enqueue.assert_awaited_once()
+
+
+async def test_repeat_handoff_enqueues_even_when_history_times_out():
+    from contextlib import nullcontext
+    from datetime import datetime
+    from unittest.mock import MagicMock
+
+    from app.chatwoot.handoff_sla import MSK, HandoffSla, TelegramHandoff
+
+    click = datetime(2026, 12, 14, 11, tzinfo=MSK)
+    redis, api, queue = AsyncMock(), AsyncMock(), AsyncMock()
+    redis.lock = MagicMock(return_value=nullcontext())
+    redis.pipeline = MagicMock(return_value=nullcontext(MagicMock(execute=AsyncMock())))
+    redis.zscore.side_effect = [click.timestamp(), click.timestamp() + 300]
+    redis.hget.return_value = "40"
+    api.get_messages.side_effect = TimeoutError()
+    sla = HandoffSla(redis, api, account_id=3, coordinator_id=77)
+    delivery = TelegramHandoff(sla, 7, clock=lambda: click)
+    webhook = AgentBotWebhook(RecordingService(), route_secret="route", signature_secret="key",
+                              event_queue=queue, telegram_handoff=delivery)
+    payload = dict(_payload(), conversation={"id": 23, "channel": "Channel::Telegram"},
+                   content_attributes={"nevidimy_telegram_callback_data": "human",
+                                       "nevidimy_handoff_update_id": 101})
+    assert (await webhook.handle(_signed_request(payload, secret="key"))).status == 204
+    queue.enqueue.assert_awaited_once()
+    api.get_messages.assert_not_awaited()
+    redis.hsetnx.assert_awaited_once_with(f"{sla.due}:repeat:23", "41", click.timestamp() + 600)

@@ -61,24 +61,41 @@ class HandoffSla:
         async with self._lock(conversation_id):
             previous = await self.redis.zscore(self.due, str(conversation_id))
             if previous is not None:
-                # A prior reply may have closed the previous request before its sweep.
+                # Keep every click until history tells us which one followed a reply.
                 first = int(await self.redis.hget(self.starts, str(conversation_id)))
-                if message_id <= first:
-                    return
-                messages = await self.client.get_messages(conversation_id, after_id=first)
-                if not any(m["id"] < message_id and _public_reply(m, conversation_id, first)
-                           for m in messages):
-                    return
+                if message_id > first:
+                    await self.redis.hsetnx(
+                        f"{self.due}:repeat:{conversation_id}", str(message_id), deadline.timestamp()
+                    )
+                return
             async with self.redis.pipeline() as pipe:
                 pipe.hset(self.starts, str(conversation_id), message_id)
                 pipe.zadd(self.due, {str(conversation_id): deadline.timestamp()})
                 await pipe.execute()
 
-    async def _remove(self, conversation_id: int) -> None:
-        async with self.redis.pipeline() as pipe:
-            pipe.hdel(self.starts, str(conversation_id))
-            pipe.zrem(self.due, str(conversation_id))
-            await pipe.execute()
+    async def _after_reply(self, conversation_id: int, reply_id: int) -> tuple[int, float] | None:
+        """Keep the first unanswered click after the latest successful staff reply."""
+        key = f"{self.due}:repeat:{conversation_id}"
+        member = str(conversation_id)
+        async with self._lock(conversation_id):
+            repeats = await self.redis.hgetall(key)
+            remaining = sorted(
+                (int(mid), float(deadline)) for mid, deadline in repeats.items()
+                if int(mid) > reply_id
+            )
+            async with self.redis.pipeline() as pipe:
+                pipe.delete(key)
+                if remaining:
+                    first, deadline = remaining[0]
+                    pipe.hset(self.starts, member, first)
+                    pipe.zadd(self.due, {member: deadline})
+                    for mid, due in remaining[1:]:
+                        pipe.hset(key, str(mid), due)
+                else:
+                    pipe.hdel(self.starts, member)
+                    pipe.zrem(self.due, member)
+                await pipe.execute()
+            return remaining[0] if remaining else None
 
     async def counts(self, now: datetime) -> tuple[int, int]:
         """Return all outstanding handoffs and the overdue subset."""
@@ -95,7 +112,10 @@ class HandoffSla:
         for member in await self.redis.zrangebyscore(self.due, "-inf", now.timestamp()):
             try:
                 conversation_id = int(member)
-                async with self._lock(conversation_id):
+                # Serialize sweepers without blocking clicks during Chatwoot I/O.
+                async with self.redis.lock(
+                    f"{self.due}:sweep:{conversation_id}", timeout=120, blocking_timeout=5
+                ):
                     sent += await self._check_one(conversation_id, now)
             except Exception:  # noqa: BLE001 - isolate conversations and report partial failure
                 # A failed read or ambiguous write stays indexed for the next sweep.
@@ -112,9 +132,12 @@ class HandoffSla:
         first = int(await self.redis.hget(self.starts, str(conversation_id)))
         messages = await self.client.get_messages(conversation_id, after_id=first)
         # A created message may later fail delivery. Reconcile its current status here.
-        if any(_public_reply(m, conversation_id, first) for m in messages):
-            await self._remove(conversation_id)
-            return 0
+        replies = [m["id"] for m in messages if _public_reply(m, conversation_id, first)]
+        if replies:
+            pending = await self._after_reply(conversation_id, max(replies))
+            if pending is None or pending[1] > now.timestamp():
+                return 0
+            first = pending[0]
 
         key = f"handoff-sla:{conversation_id}:{first}"
         if any((m.get("content_attributes") or {}).get("bot_event_key") == key for m in messages):

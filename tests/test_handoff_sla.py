@@ -40,7 +40,7 @@ async def test_weekend_preserves_deadline_and_repeat_does_not_reset_it():
     assert await sla.counts(monday) == (1, 0)
     assert await sla.check(due - timedelta(seconds=1)) == 0
     assert await sla.check(due) == 1
-    assert api.get_messages.await_count == 2
+    assert api.get_messages.await_count == 1
     api.get_messages.assert_awaited_with(1, after_id=20)
 
 
@@ -103,13 +103,22 @@ class MemoryIndex:
         return nullcontext(self)
 
     def hset(self, key, member, value):
-        self.hash[member] = str(value)
+        self.hash.setdefault(key, {})[member] = str(value)
+
+    async def hsetnx(self, key, member, value):
+        self.hash.setdefault(key, {}).setdefault(member, str(value))
+
+    async def hgetall(self, key):
+        return self.hash.get(key, {}).copy()
+
+    def delete(self, key):
+        self.hash.pop(key, None)
 
     async def hget(self, key, member):
-        return self.hash.get(member)
+        return self.hash.get(key, {}).get(member)
 
     def hdel(self, key, member):
-        del self.hash[member]
+        del self.hash[key][member]
 
     def zadd(self, key, mapping):
         self.due.update(mapping)
@@ -248,3 +257,22 @@ def test_sla_requires_complete_backend_configuration(missing):
     assert missing.upper() in config.chatwoot_configuration_error()
     config.chatwoot_handoff_sla_enabled = False
     assert config.chatwoot_configuration_error() is None
+
+
+async def test_repeat_history_timeout_preserves_first_unanswered_deadline_after_restart():
+    index, api = MemoryIndex(), AsyncMock()
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
+    api.get_messages.side_effect = TimeoutError()
+    for minutes, mid in [(0, 10), (1, 11), (4, 13), (6, 14), (7, 13)]:
+        await sla.start(1, FRIDAY + timedelta(minutes=minutes), mid)
+    api.get_messages.assert_not_awaited()
+    with pytest.raises(RuntimeError, match="failed: 1"):
+        await sla.check(DUE)
+    sla = HandoffSla(index, api, account_id=3, coordinator_id=77)
+    api.get_messages.side_effect = None
+    api.get_messages.return_value = [
+        {"id": 12, "message_type": 1, "sender": {"type": "user", "id": 7}},
+    ]
+    assert await sla.check(DUE + timedelta(minutes=3)) == 0
+    assert await sla.check(DUE + timedelta(minutes=4)) == 1
+    assert api.add_private_note.await_args.kwargs["event_key"] == "handoff-sla:1:13"
