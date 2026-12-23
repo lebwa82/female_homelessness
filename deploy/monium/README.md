@@ -92,12 +92,45 @@ UID сборщика (в стандартном образе 65534, режим 0
 фактическую сеть приложения (обычно `women-help-chatwoot_default`).
 Ключ и закрытые ключи TLS в окружение сборщика не передаются.
 
+## Лимиты сборщиков
+
+Node Exporter получает до 48 МиБ и 0,05 vCPU, агент — до 208 МиБ и 0,15 vCPU.
+Лимит памяти со swap равен лимиту RAM. Docker хранит до двух файлов журналов
+по 5 МиБ на сервис. Образы и журналы учитываются отдельно от очереди.
+
+Для WAL нужен отдельный раздел или файловая система в файле на 512 МиБ.
+Служебные данные ФС занимают часть объёма. При заполнении возможна потеря
+новых метрик. При обновлении дождитесь отправки старой очереди перед остановкой
+прежнего агента. Старый Docker-том сохраните для отката.
+
+Для первой установки на Linux можно подготовить новый образ от root.
+Выполнить один раз. Подкаталог data создаётся только на смонтированной ФС.
+Настройте её монтирование до запуска Docker при перезагрузке, например через
+запись в /etc/fstab с параметрами loop,nosuid,nodev,noexec. Без монтирования
+Compose не сможет подключить каталог data.
+
+```bash
+set -eu
+base=/var/lib/nevidimy-monium
+install -d -m 0755 "$base/queue"
+test ! -e "$base/queue/data"
+dd if=/dev/zero of="$base/queue.img" bs=1M count=512 conv=excl
+mkfs.ext4 -m 0 "$base/queue.img"
+mount -o loop,nosuid,nodev,noexec "$base/queue.img" "$base/queue"
+mountpoint -q "$base/queue"
+install -d -o 65534 -g 65534 -m 0700 "$base/queue/data"
+```
+
 Команды для Bash из корня репозитория от администратора после согласования запуска.
 
 ```bash
 set -eu
 [[ "$WORKSPACE_ID" =~ ^[a-z0-9]+$ ]]
 [[ "$VM_NAME" =~ ^[a-z][a-z0-9-]*$ ]]
+queue=/var/lib/nevidimy-monium/queue
+mountpoint -q "$queue"
+test -d "$queue/data"
+test "$(findmnt -bn -o SIZE -T "$queue/data")" -le 536870912
 test -s /etc/nevidimy-monium/write.key
 test -s "$INTERNAL_TLS_DIR/ca.crt"
 docker network inspect "$CHATWOOT_NETWORK" --format '{{range .Containers}}{{println .Name}}{{end}}'
@@ -132,5 +165,5 @@ collector=(docker compose -f deploy/monium/collector.compose.yml)
 раздел и изменить source в Compose. Другие диски не собираются.
 
 Для остановки выполнить `docker compose -f deploy/monium/collector.compose.yml down`
-с тем же окружением. Том очереди отправки сохранится. После замены ключа
+с тем же окружением. Файловая система очереди сохранится. После замены ключа
 или CA пересоздать monium-agent, чтобы перечитать подключённый файл.
