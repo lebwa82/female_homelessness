@@ -1,0 +1,50 @@
+<%# Chatwoot 4.19.0 renders this empty view after #app. ContactInfo adds my-2
+    to SocialProfileLinks, unlike the company header and message links. %>
+<% if @application_pack == 'dashboard' %>
+<style>
+  #app .my-2:has(> a > .nevidimy-telegram-username) { flex-wrap: wrap; }
+  #app a:has(> .nevidimy-telegram-username) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    max-width: 100%;
+  }
+  #app .nevidimy-telegram-username { overflow-wrap: anywhere; }
+</style>
+<script>
+  (() => {
+    const app = document.getElementById('app');
+    const selector = '.my-2 > a:has(> .i-ri-telegram-fill)';
+
+    function showUsername(link) {
+      const handle = link.getAttribute('href')?.match(/^https?:\/\/(?:www\.)?t\.me\/@?([a-z][a-z0-9_]{0,31})\/?$/i);
+      let label = link.querySelector(':scope > .nevidimy-telegram-username');
+      if (!handle || !link.matches(selector)) {
+        label?.remove();
+        return;
+      }
+      if (!label) {
+        label = document.createElement('bdi');
+        label.className = 'nevidimy-telegram-username';
+        label.dir = 'ltr';
+        link.append(label);
+      }
+      const username = '@' + handle[1];
+      if (label.textContent !== username) label.textContent = username;
+    }
+
+    // Vue can reuse a link with a different href when the operator switches chats.
+    new MutationObserver(changes => {
+      for (const { target, addedNodes } of changes) {
+        if (target.tagName === 'A') showUsername(target);
+        for (const node of addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+          if (node.matches(selector)) showUsername(node);
+          node.querySelectorAll(selector).forEach(showUsername);
+        }
+      }
+    }).observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+    app.querySelectorAll(selector).forEach(showUsername);
+  })();
+</script>
+<% end %>

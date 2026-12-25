@@ -374,6 +374,22 @@ def test_timeweb_mounts_ca_and_does_not_enable_telegram(compose_command) -> None
             assert mount["read_only"] is True
             assert mount["bind"].get("create_host_path", False) is False
             assert mount["source"] == str(ROOT / "deploy/timeweb" / filename)
+    dashboard_source = ROOT / "deploy/timeweb/dashboard.html.erb"
+    assert dashboard_source.is_file()
+    dashboard_target = "/app/app/views/dashboard/index.html.erb"
+    dashboard_mounts = [
+        (name, volume)
+        for name, service in services.items()
+        for volume in service.get("volumes", [])
+        if volume.get("source") == str(dashboard_source) or volume["target"] == dashboard_target
+    ]
+    (owner, dashboard), = dashboard_mounts
+    assert owner == "chatwoot"
+    assert dashboard["type"] == "bind"
+    assert dashboard["source"] == str(dashboard_source)
+    assert dashboard["target"] == dashboard_target
+    assert dashboard["read_only"] is True
+    assert dashboard["bind"].get("create_host_path", False) is False
     assert services["chatwoot"]["environment"]["ENABLE_ACCOUNT_SIGNUP"] == "false"
     assert int(services["sidekiq"]["mem_limit"]) == 2048 * 1024 * 1024
     assert int(services["agent-bot"]["mem_limit"]) == 768 * 1024 * 1024

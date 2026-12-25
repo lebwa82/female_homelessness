@@ -134,6 +134,12 @@ services:
       https_proxy: ${TELEGRAM_HTTP_PROXY:-}
     volumes:
       - *database-ca
+      - type: bind
+        source: ../timeweb/dashboard.html.erb
+        target: /app/app/views/dashboard/index.html.erb
+        read_only: true
+        bind:
+          create_host_path: false
       - *agent-webhook
       - *telegram-avatar
       - *telegram-avatar-job
